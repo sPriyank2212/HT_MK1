@@ -271,6 +271,13 @@ class NetPair {
   String get key => '$hi:$lo';
 }
 
+/// The firmware's default resistance limit (`s_lim_r_mohm` = 5000 mOhm).
+const double kDefaultRMaxOhm = 5.0;
+
+/// A reading below this negative value is a measurement error (firmware
+/// `RES_NEG_TOL_MOHM`), not a low resistance.
+const double kResNegTolOhm = 0.1;
+
 class Net {
   String name;
   PinRef src;
@@ -312,6 +319,16 @@ class Net {
   double ins;
   double rmin;
   double rmax;
+
+  /// True when the measured resistance is outside what the instrument itself
+  /// passes: above its limit, or negative beyond measurement noise (the
+  /// firmware reports `fail_low` below -100 mOhm). The window is the INSTRUMENT's
+  /// `r_max_mohm`, not a GUI-side guess (see AppState.rLimitOhm).
+  bool get resOut => resFail || r > rmax || r < -kResNegTolOhm;
+
+  /// The instrument's own verdict for this net's last resistance reading
+  /// (`!RES ... fail_high|fail_low`). The GUI never second-guesses it.
+  bool resFail = false;
   String wire;
   bool open;
   int card;
@@ -339,8 +356,8 @@ class Net {
     required this.r,
     required this.v,
     required this.ins,
-    this.rmin = 0.05,
-    this.rmax = 2.00,
+    this.rmin = 0.0,
+    this.rmax = kDefaultRMaxOhm,
     required this.wire,
     this.open = false,
     this.card = 0,
@@ -380,6 +397,7 @@ extension NetEnds on Net {
 
   /// Forget the last run's results (a new run starts, or the screen resets).
   void clearResults() {
+    resFail = false;
     openPairs.clear();
     reportedPairs.clear();
     if (pairs.isNotEmpty) open = false;

@@ -380,18 +380,17 @@ static int proto_int(const char *s, long *v)
   * @param  b  : [in] second argument.
   * @retval None. Replies OK on success, ERR EBUSY if the queue is full.
   */
-static void proto_post(TestCmdType_t t, uint16_t a, uint16_t b)
+static int proto_post(TestCmdType_t t, uint16_t a, uint16_t b)
 {
   TestCmd_t c = { t, a, b, 0U, 0.0f };
 
   if (Tasks_PostCommand(&c) == 0)
   {
     proto_emit('<', "OK started");
+    return 0;
   }
-  else
-  {
-    proto_err("EBUSY", "queue full");
-  }
+  proto_err("EBUSY", "queue full");
+  return -1;
 }
 
 /**
@@ -434,7 +433,12 @@ static void proto_post_run(TestCmdType_t t, uint16_t a)
   }
   s_abort = 0U;
   s_busy  = 1U;
-  proto_post(t, a, 0U);
+  if (proto_post(t, a, 0U) != 0)
+  {
+    /* Never queued, so no run will ever report !DONE to clear this: leaving it
+     * set would refuse every later run with EBUSY until a power cycle. */
+    s_busy = 0U;
+  }
 }
 
 /**
@@ -491,6 +495,14 @@ static void proto_exec(char *line)
     {
       proto_emit('<', "OK");
     }
+  }
+  else if (strcmp(t[0], "NETLIST") == 0 && n >= 2U && s_busy != 0U &&
+           (strcmp(t[1], "BEGIN") == 0 || strcmp(t[1], "ADD") == 0 ||
+            strcmp(t[1], "END") == 0))
+  {
+    /* The running test iterates this list: changing it mid-run would silently
+     * skip points and could still end as a clean pass on a partial list. */
+    proto_err("EBUSY", "a run is in progress");
   }
   else if (strcmp(t[0], "NETLIST") == 0 && n >= 2U)
   {

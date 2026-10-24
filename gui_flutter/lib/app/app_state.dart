@@ -1154,7 +1154,7 @@ class AppState extends ChangeNotifier {
       }
     }
     if (faultsOn['f08']!) {
-      final n = _firstNet((n) => n.r > n.rmax || n.r < n.rmin);
+      final n = _firstNet((n) => n.resOut);
       if (n != null) {
         out.add((
           code: 'F08',
@@ -1407,6 +1407,20 @@ class AppState extends ChangeNotifier {
   /// res_hv_views.dart uses), row 3 from the instrument's own `onHv`/
   /// `!FIXTURE` report, row 4 from `stackMatch()`, and row 5 honestly
   /// unverified (no protocol field reports interlock state at all).
+  /// The resistance pass limit in ohms: the INSTRUMENT's `r_max_mohm` once it
+  /// has answered `LIMITS GET`, the firmware default until then. Every
+  /// resistance screen judges wires against this one number, never a GUI-side
+  /// window of its own.
+  double get rLimitOhm =>
+      limits == null ? kDefaultRMaxOhm : limits!.rMaxMohm / 1000.0;
+
+  void _applyResistanceLimit() {
+    for (final n in nets) {
+      n.rmin = 0.0;
+      n.rmax = rLimitOhm;
+    }
+  }
+
   String get _worstResMarginDetail {
     if (nets.isEmpty) return '2 mA excitation';
     final worst =
@@ -1913,7 +1927,10 @@ class AppState extends ChangeNotifier {
 
   void _onRes(msg.ResResult m) {
     final n = _netByPins(m.hi, m.lo);
-    if (n != null) n.r = m.milliohms / 1000.0;
+    if (n != null) {
+      n.r = m.milliohms / 1000.0;
+      n.resFail = m.status != proto.ResStatus.pass;
+    }
     if (m.status == proto.ResStatus.pass) {
       _countPass++;
     } else {
@@ -2354,6 +2371,7 @@ class AppState extends ChangeNotifier {
     final limRes = await _cmd(proto.commands.limitsGet());
     if (limRes.ok && limRes.reply is msg.LimitsReply) {
       limits = limRes.reply as msg.LimitsReply;
+      _applyResistanceLimit();
     }
 
     try {
@@ -2579,8 +2597,8 @@ class AppState extends ChangeNotifier {
         r: 0,
         v: 0,
         ins: 0,
-        rmin: 0.05,
-        rmax: 2.00,
+        rmin: 0.0,
+        rmax: rLimitOhm,
         wire: '—',
         open: false,
         // HV relay assignment is a direct function of the source pin's own
@@ -2645,6 +2663,7 @@ class AppState extends ChangeNotifier {
     final res = await _cmd(proto.commands.limitsSet(rMaxMohm, insMinMohm));
     if (_reportRefusal('limits set', res)) return;
     limits = msg.LimitsReply(rMaxMohm: rMaxMohm, insMinMohm: insMinMohm);
+    _applyResistanceLimit();
     log('ok', 'seq',
         'limits set: r_max ${rMaxMohm}mΩ, ins_min ${insMinMohm}mΩ');
     updateControls();

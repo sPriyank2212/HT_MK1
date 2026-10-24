@@ -820,7 +820,10 @@ class HistPainter extends CustomPainter {
   final bool faultF06;
   final HtColors c;
 
-  const HistPainter(this.nets, this.faultF06, this.c);
+  /// The instrument's resistance limit in ohms: the green window runs from 0 to it.
+  final double rLimit;
+
+  const HistPainter(this.nets, this.faultF06, this.c, this.rLimit);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -829,7 +832,7 @@ class HistPainter extends CustomPainter {
     const pad = 26.0;
     final iw = w - pad * 2;
     const ih = h - 34;
-    const maxR = 5.2;
+    final maxR = math.max(5.2, rLimit * 1.04);
 
     final bins = List<int>.filled(52, 0);
     for (final n in nets) {
@@ -842,14 +845,14 @@ class HistPainter extends CustomPainter {
 
     // limit window
     canvas.drawRect(
-      Rect.fromLTWH(x(0.05), 8, x(2.0) - x(0.05), ih - 8),
+      Rect.fromLTWH(x(0), 8, x(rLimit) - x(0), ih - 8),
       Paint()..color = c.passSoft,
     );
     final limitPaint = Paint()
       ..style = PaintingStyle.stroke
       ..color = c.pass
       ..strokeWidth = 1;
-    for (final v in [0.05, 2.0]) {
+    for (final v in [0.0, rLimit]) {
       canvas.drawLine(
           Offset(x(v) + .5, 8), Offset(x(v) + .5, ih), limitPaint);
     }
@@ -862,7 +865,7 @@ class HistPainter extends CustomPainter {
       final hgt = (v / top) * (ih - 16);
       canvas.drawRect(
         Rect.fromLTWH(bx + .5, ih - hgt, math.max(1, bw - 1.5), hgt),
-        Paint()..color = (r > 2.0 || r < 0.05) ? c.fail : c.accent,
+        Paint()..color = (r > rLimit || r < 0) ? c.fail : c.accent,
       );
     }
 
@@ -882,12 +885,13 @@ class HistPainter extends CustomPainter {
       fontSize: 10,
       color: c.ink3,
     );
-    for (final v in [0, 1, 2, 3, 4, 5]) {
+    final tickStep = maxR > 10 ? 2 : 1;
+    for (var v = 0; v <= maxR.floor(); v += tickStep) {
       _CanvasText('$v Ω', tickStyle)
           .paint(canvas, x(v.toDouble()) - 8, h - 6);
     }
-    _CanvasText('limit window', tickStyle.copyWith(color: c.pass))
-        .paint(canvas, x(0.05) + 6, 20);
+    _CanvasText('limit', tickStyle.copyWith(color: c.pass))
+        .paint(canvas, x(0) + 6, 20);
   }
 
   @override

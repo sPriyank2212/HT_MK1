@@ -100,17 +100,17 @@ class ResView extends StatelessWidget {
       TwoUp(
         main: Cols([
           HtPanel(
-            header: const [
-              PanelTitle('Resistance distribution'),
-              FlexSpacer(),
-              Lbl('limit window 0.05 – 2.00 Ω'),
+            header: [
+              const PanelTitle('Resistance distribution'),
+              const FlexSpacer(),
+              Lbl('limit ≤ ${s.rLimitOhm.toStringAsFixed(2)} Ω (from the instrument)'),
             ],
             child: PanelPad(
               SizedBox(
                 height: 150,
                 child: CustomPaint(
                   painter: HistPainter(
-                      s.nets, s.faultsOn['f06']!, context.colors),
+                      s.nets, s.faultsOn['f06']!, context.colors, s.rLimitOhm),
                   size: Size.infinite,
                 ),
               ),
@@ -225,7 +225,7 @@ class _RankedTable extends StatelessWidget {
       ..sort((a, b) => a.m.compareTo(b.m));
     final rows = ranked.take(8).toList();
 
-    const maxR = 5.2;
+    final maxR = math.max(5.2, s.rLimitOhm * 1.04);
     double pct(double v) => math.min(100, v / maxR * 100);
 
     return HtPanel(
@@ -249,7 +249,7 @@ class _RankedTable extends StatelessWidget {
             () {
               final n = row.n;
               final m = row.m;
-              final bad = n.r > n.rmax || n.r < n.rmin;
+              final bad = n.resOut;
               return <Widget>[
                 Td(n.name),
                 Td(refOf(n.src), numeric: true),

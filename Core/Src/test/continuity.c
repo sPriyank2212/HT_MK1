@@ -47,6 +47,7 @@ HAL_StatusTypeDef Continuity_TestPair(uint16_t hi_pin, uint16_t lo_pin,
   st = MatrixCard_ConnectPair(&g_matrix, hi_pin, lo_pin);
   if (st != HAL_OK)
   {
+    (void)MatrixCard_AllOff(&g_matrix);   /* never leave a half-routed path closed */
     return st;
   }
 

@@ -574,6 +574,7 @@ static void run_resistance_all(void)
   KelvinResult_t r;
   uint16_t i, n, hi, lo;
   uint16_t pass = 0U, fail = 0U;
+  uint16_t not_ratiometric = 0U;
   int32_t  limit = Proto_LimitRMaxMohm();
 
   /* Do NOT clear the abort flag here. proto_post_run() clears it before the
@@ -613,11 +614,19 @@ static void run_resistance_all(void)
       }
       Proto_EvtRes(hi, lo, mohm, v);
       if (v[0] == 'p') { pass++; } else { fail++; }
+      if (r.ratiometric == 0U) { not_ratiometric++; }
     }
     Proto_EvtProgress((uint16_t)(i + 1U), n);
     if (s_fault != 0U || Proto_AbortRequested() != 0U) { break; }
   }
 
+  if (not_ratiometric != 0U)
+  {
+    /* The R131 reference could not be read for these points, so the value was
+     * computed from the IDAC's nominal current instead (less accurate). The
+     * results are still reported, but the operator must be told. */
+    Proto_EvtFault("F10", "reference resistor not read: reduced accuracy");
+  }
   Proto_EvtState("idle");
   Proto_EvtDone("res", pass, fail);
 }

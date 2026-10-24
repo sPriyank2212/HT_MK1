@@ -188,4 +188,31 @@ void main() {
         .readAsStringSync();
     expect(csv, contains('Verdict,PASS'));
   });
+
+  test('resistance is judged against the instrument limit, not a GUI-side window', () async {
+    final r = await rig();
+    await loadNetlist(r.s);
+    expect(r.s.limits, isNotNull);
+    final limit = r.s.limits!.rMaxMohm / 1000.0;
+    expect(r.s.rLimitOhm, limit);
+    expect(r.s.nets, isNotEmpty);
+    for (final n in r.s.nets) {
+      expect(n.rmax, limit, reason: 'every net uses the instrument limit');
+      expect(n.rmin, 0.0);
+    }
+    final n = r.s.nets.first;
+    n.r = limit - 0.5; // the firmware passes this
+    expect(n.resOut, isFalse);
+    n.r = 0.005; // a short fat wire: low resistance is GOOD, not a fault
+    expect(n.resOut, isFalse);
+    n.r = limit + 0.5;
+    expect(n.resOut, isTrue);
+    n.r = -0.5; // a negative reading is a measurement error (firmware fail_low)
+    expect(n.resOut, isTrue);
+
+    // changing the instrument limit moves the window with it
+    await r.s.setLimits(2000, r.s.limits!.insMinMohm);
+    expect(r.s.rLimitOhm, 2.0);
+    expect(r.s.nets.first.rmax, 2.0);
+  });
 }

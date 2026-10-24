@@ -366,7 +366,8 @@ void main() {
       expect(s.faultsOn['f08'], isTrue);
       final f08 = s.faultList.singleWhere((f) => f.code == 'F08');
       expect(f08.value, '4.812 Ω');
-      expect(f08.detail, contains('limit 2.000 Ω'));
+      expect(f08.detail, contains('limit 5.000 Ω'),
+          reason: 'the instrument default r_max, not a GUI-side window');
       expect(f08.net, same(s.nets[0]));
     });
 
@@ -389,10 +390,11 @@ void main() {
         msg.NetEntry(hi: 1, lo: 2),
         msg.NetEntry(hi: 3, lo: 4),
       ]);
-      // nets[0] keeps its default rmax=2.00, r=0 (margin +2.000); make
-      // nets[1] the real worst by measuring it close to its limit.
+      // nets[0] keeps r=0 (margin +5.000 against the instrument default
+      // r_max of 5 ohm); make nets[1] the real worst by measuring it close to
+      // its limit.
       s.onEvent(const msg.ResResult(
-          hi: 3, lo: 4, milliohms: 1910, status: proto.ResStatus.pass));
+          hi: 3, lo: 4, milliohms: 4910, status: proto.ResStatus.pass));
       s.R['res'] = 'pass';
       final row2 = s.verifyChecks[1];
       expect(row2.detail, contains('worst margin +0.090 Ω'));
