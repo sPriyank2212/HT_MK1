@@ -18,6 +18,14 @@ Excel `.xlsx` with a header row and one sheet. Recognised columns:
 See `gui_flutter/lib/htproto/netlist_file.dart` for the full list of accepted
 header spellings and validation rules.
 
+## Test pair: Test_Netlist.xlsx + Test_Connector_Config.xlsx
+
+A netlist and the connector configuration it is written for (shipped in the client GUI zip, `test_files/`).
+Load the configuration first (Configuration > Connector configuration > Load...), then the netlist (Browse...).
+36 wires in connector pins: J1 -> J2 pins 1..20 (DB37), J3 -> J4 pins 1..10 (DB15), J5 -> J6 pins 1..6 (DB9).
+`gui_flutter/test/client_app_test.dart` builds both from code and checks the files here are current;
+`WRITE_TEST_PAIR=<folder> flutter test test/client_app_test.dart --plain-name "the test pair"` rewrites them.
+
 ## Connector configuration example
 
 `connector_config_example.xlsx` is not a netlist: it is the sheet the Configuration tab loads

@@ -1007,7 +1007,10 @@ class AppState extends ChangeNotifier {
   Future<bool> loadMtxNetlistBytes(String name, Uint8List bytes) async {
     final ParsedNetlist parsed;
     try {
-      parsed = parseNetlistWorkbook(bytes, fileName: name);
+      // with a connector configuration the same pin number on two connectors is
+      // two wires: duplicates are judged once the pins are tester channels
+      parsed = parseNetlistWorkbook(bytes,
+          fileName: name, checkDuplicates: pinMap == null);
     } on NetlistFileFormatException catch (exc) {
       log('fail', 'nl', 'could not read $name — $exc');
       return false;
@@ -1153,6 +1156,7 @@ class AppState extends ChangeNotifier {
     final map = pinMap!;
     final errors = <String>[];
     final out = <ParsedNetPair>[];
+    final seen = <String, int>{};
     for (var i = 0; i < rows.length; i++) {
       final r = rows[i];
       final w = r.meta;
@@ -1175,6 +1179,13 @@ class AppState extends ChangeNotifier {
             'Side-B pin in the connector configuration');
       }
       if (hi != null && lo != null) {
+        final first = seen.putIfAbsent('$hi:$lo', () => i + 2);
+        if (first != i + 2) {
+          errors.add('$tag: the same wire as netlist row $first '
+              '(${sc.isEmpty ? '' : '$sc '}pin ${r.hi} to '
+              '${dc.isEmpty ? '' : '$dc '}pin ${r.lo})');
+          continue;
+        }
         out.add(ParsedNetPair(
             hi, lo, r.name, r.srcLabel, r.dstLabel, r.detail, r.meta));
       }
@@ -1184,8 +1195,7 @@ class AppState extends ChangeNotifier {
           'fail',
           'nl',
           'could not use $fileName with the connector configuration '
-              '($pinMapName) - ${errors.length} pin(s) are not on a configured '
-              'connector:');
+              '($pinMapName) - ${errors.length} problem(s):');
       for (final e in errors.take(8)) {
         log('fail', 'nl', '  $e');
       }

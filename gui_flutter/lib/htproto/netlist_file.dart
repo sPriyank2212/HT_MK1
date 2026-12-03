@@ -273,7 +273,13 @@ Uint8List _normalizeRelationshipTargets(Uint8List bytes) {
 /// [NetlistFileFormatException] with a message an operator can act on — this
 /// runs from a file-picker button, not a debugger, so "row 14: ..." beats a
 /// stack trace.
-ParsedNetlist parseNetlistWorkbook(Uint8List bytes, {required String fileName}) {
+///
+/// [checkDuplicates] false leaves the "same pin pair twice" check to the caller:
+/// with a connector configuration the pins are CONNECTOR pins, and J1 pin 1 ->
+/// J2 pin 1 and J3 pin 1 -> J4 pin 1 are two different wires that only become
+/// different pin pairs once the connectors are resolved to tester channels.
+ParsedNetlist parseNetlistWorkbook(Uint8List bytes,
+    {required String fileName, bool checkDuplicates = true}) {
   // .csv and SpreadsheetML .xls are converted to .xlsx bytes first.
   final Uint8List xlsx;
   try {
@@ -282,7 +288,7 @@ ParsedNetlist parseNetlistWorkbook(Uint8List bytes, {required String fileName}) 
     throw NetlistFileFormatException(exc.message);
   }
   try {
-    return _parse(_normalizeRelationshipTargets(xlsx), fileName);
+    return _parse(_normalizeRelationshipTargets(xlsx), fileName, checkDuplicates);
   } on NetlistFileFormatException {
     rethrow;
   } on Object {
@@ -337,7 +343,7 @@ int? pinsFromPartNumber(String? partNumber) => _pinsFromPart(partNumber);
 /// suggests (see `_guessShape`).
 String guessConnectorShape(String? partNumber) => _guessShape(partNumber);
 
-ParsedNetlist _parse(Uint8List bytes, String fileName) {
+ParsedNetlist _parse(Uint8List bytes, String fileName, bool checkDuplicates) {
   final book = Excel.decodeBytes(bytes);
   if (book.tables.isEmpty) {
     throw NetlistFileFormatException('$fileName has no sheets');
@@ -476,7 +482,7 @@ ParsedNetlist _parse(Uint8List bytes, String fileName) {
 
   final seenPairs = <String>{};
   for (final p in pairs) {
-    if (!seenPairs.add('${p.hi}:${p.lo}')) {
+    if (checkDuplicates && !seenPairs.add('${p.hi}:${p.lo}')) {
       throw NetlistFileFormatException(
           'duplicate pin pair ${p.hi}-${p.lo} in $fileName');
     }

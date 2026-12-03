@@ -750,6 +750,103 @@ void main() {
     expect(File(out).lengthSync(), greaterThan(2000));
   });
 
+  testWidgets(
+      'the test pair (Test_Netlist + Test_Connector_Config) loads together and passes',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    // The test netlist is a harness on the example configuration's connectors:
+    // J1 -> J2 (DB37), J3 -> J4 (DB15), J5 -> J6 (DB9), written in connector pins.
+    final colours = ['RED', 'BLK', 'WHT', 'BLU', 'GRN', 'YEL'];
+    final doc = NetlistDoc(NetlistKind.mtx, name: 'Test_Netlist.xlsx');
+    void harness(String a, String b, int wires, String prefix) {
+      for (var pin = 1; pin <= wires; pin++) {
+        final row = doc.addRow(connA: a, connB: b);
+        // addRow carries the previous row's connectors on: say them
+        row[NCol.connA] = a;
+        row[NCol.connB] = b;
+        row[NCol.net] = '${prefix}_${pin.toString().padLeft(2, '0')}';
+        row[NCol.source] = 'Side A';
+        row[NCol.destination] = 'Side B';
+        row[NCol.srcPin] = '$pin';
+        row[NCol.dstPin] = '$pin';
+        row[NCol.colour] = colours[(pin - 1) % colours.length];
+        row[NCol.awg] = '22';
+        row[NCol.length] = '1.5';
+        row[NCol.harnessNo] = 'TEST-001';
+      }
+    }
+
+    harness('J1', 'J2', 20, 'SIG');
+    harness('J3', 'J4', 10, 'PWR');
+    harness('J5', 'J6', 6, 'CTRL');
+    final netlist = doc.toXlsx();
+    final config = PinMap.example().toXlsx();
+
+    // `WRITE_TEST_PAIR=<folder> flutter test ...` writes the two files shipped
+    // to the client (test_netlists/ in the repository)
+    final outDir = Platform.environment['WRITE_TEST_PAIR'];
+    if (outDir != null) {
+      Directory(outDir).createSync(recursive: true);
+      File('$outDir/Test_Netlist.xlsx').writeAsBytesSync(netlist);
+      File('$outDir/Test_Connector_Config.xlsx').writeAsBytesSync(config);
+    }
+    // the files in the repository are what this test builds
+    for (final (name, bytes) in [
+      ('Test_Netlist.xlsx', netlist),
+      ('Test_Connector_Config.xlsx', config),
+    ]) {
+      final f = File('../test_netlists/$name');
+      expect(f.existsSync(), isTrue, reason: '$name is in test_netlists/');
+      final onDisk = readSheetRows(f.readAsBytesSync(), fileName: name);
+      final built = readSheetRows(bytes, fileName: name);
+      expect(onDisk, built, reason: '$name is out of date: run with WRITE_TEST_PAIR');
+    }
+
+    final r = await newRig(tester);
+    await boot(tester, r.s);
+    final ctl = ctlOf(tester);
+    expect(
+        ctl.loadConnectorConfigBytes('Test_Connector_Config.xlsx',
+            File('../test_netlists/Test_Connector_Config.xlsx').readAsBytesSync()),
+        isTrue);
+    expect(
+        await tester.runAsync(() => r.s.loadMtxNetlistBytes('Test_Netlist.xlsx',
+            File('../test_netlists/Test_Netlist.xlsx').readAsBytesSync())),
+        isTrue);
+    expect(r.s.mtxRows.length, 36);
+    // J1 pin 1 is tester channel 10; J3 pin 1 is channel 47; J5 pin 1 is 62
+    expect(r.s.mtxRows.first.hi, 10);
+    expect(r.s.mtxRows[20].hi, 47);
+    expect(r.s.mtxRows[30].hi, 62);
+    ctl.setMode(ClientMode.continuity);
+    ctl.start();
+    await waitUntil(tester, () => r.s.running == null && r.s.R['cont'] != null);
+    expect(ctl.verdict, 'PASS');
+    expect(ctl.rows.length, 36);
+    expect(ctl.rows[20].connA, 'J3');
+    expect(ctl.rows[20].pinA, 1);
+    ctl.showTab(ClientTab.results);
+    await tester.pump();
+    await shot(tester, '25_test_pair_results');
+    ctl.showTab(ClientTab.config);
+    await tester.pump();
+    await shot(tester, '26_test_pair_configuration');
+    // the same pin number on two connectors is fine; the same WIRE twice is not
+    final twice = NetlistDoc(NetlistKind.mtx, name: 'twice.xlsx');
+    for (var i = 0; i < 2; i++) {
+      final row = twice.addRow(connA: 'J1', connB: 'J2');
+      row[NCol.srcPin] = '3';
+      row[NCol.dstPin] = '3';
+    }
+    expect(
+        await tester.runAsync(
+            () => r.s.loadMtxNetlistBytes('twice.xlsx', twice.toXlsx())),
+        isFalse);
+    expect(r.s.logs.any((l) => l.message.contains('the same wire as netlist row 2')),
+        isTrue);
+    await tester.pumpAndSettle(const Duration(seconds: 6));
+  });
+
   testWidgets('Cross Continuity: an open wire and a miswire fail the matrix',
       (tester) async {
     addTearDown(tester.view.reset);
