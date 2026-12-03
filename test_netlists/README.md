@@ -18,6 +18,13 @@ Excel `.xlsx` with a header row and one sheet. Recognised columns:
 See `gui_flutter/lib/htproto/netlist_file.dart` for the full list of accepted
 header spellings and validation rules.
 
+## Connector configuration example
+
+`connector_config_example.xlsx` is not a netlist: it is the sheet the Configuration tab loads
+(Configuration > Connector configuration > Load...) to map tester channels to connector pins - a DB37
+`J1` -> `J2` on tester channels 10..46 (pins 1..37), a DB15 pair and a DB9 pair. See `gui_flutter/README.md`.
+The app's **Example...** button writes the same file.
+
 ## Files
 
 | File | Nets | Use |

@@ -20,6 +20,7 @@ import 'dart:typed_data';
 import '../design/model.dart' show ConnectorDef;
 import '../htproto/netlist_file.dart';
 import '../htproto/netlist_formats.dart';
+import '../htproto/pin_map.dart';
 
 enum NetlistKind { mtx, hv }
 
@@ -109,8 +110,13 @@ class NetlistDoc {
       name: kind == NetlistKind.mtx ? 'new_netlist.xlsx' : 'new_hv_netlist.xlsx');
 
   /// A document holding the rows of an already-loaded netlist.
+  ///
+  /// With a connector configuration ([pinMap]) the loaded rows are tester
+  /// channels, but a netlist is written in connector pins: the pins and Conn IDs
+  /// of a continuity netlist are turned back into the connector's, so that
+  /// applying the document loads it again unchanged.
   factory NetlistDoc.fromParsed(NetlistKind kind, List<ParsedNetPair> pairs,
-      {String name = '', String? harnessId}) {
+      {String name = '', String? harnessId, PinMap? pinMap}) {
     final d = NetlistDoc(kind, name: name, harnessId: harnessId ?? '');
     for (final p in pairs) {
       final w = p.meta;
@@ -118,14 +124,16 @@ class NetlistDoc {
       r[NCol.net] = p.name ?? '';
       r[NCol.detail] = p.detail ?? '';
       if (kind == NetlistKind.mtx) {
+        final a = pinMap?.endA(p.hi);
+        final b = pinMap?.endB(p.lo);
         r[NCol.source] = w?.source ?? '';
-        r[NCol.connA] = w?.srcConnId ?? '';
+        r[NCol.connA] = a?.conn ?? w?.srcConnId ?? '';
         r[NCol.partA] = w?.srcPart ?? '';
         r[NCol.labelA] = p.srcLabel ?? '';
-        r[NCol.srcPin] = '${p.hi}';
-        r[NCol.dstPin] = '${p.lo}';
+        r[NCol.srcPin] = '${a?.pin ?? p.hi}';
+        r[NCol.dstPin] = '${b?.pin ?? p.lo}';
         r[NCol.labelB] = p.dstLabel ?? '';
-        r[NCol.connB] = w?.dstConnId ?? '';
+        r[NCol.connB] = b?.conn ?? w?.dstConnId ?? '';
         r[NCol.partB] = w?.dstPart ?? '';
         r[NCol.destination] = w?.destination ?? '';
         r[NCol.colour] = w?.colour ?? '';
@@ -143,6 +151,9 @@ class NetlistDoc {
 
   /// An Auto-Scan result as a continuity netlist: one row per connection found.
   ///
+  /// With a connector configuration ([pinMap]) the file is written in connector
+  /// pins - `Conn ID` + `Src Pin #`, `Conn ID B` + `Dst Pin #` - which is what
+  /// loading it back with that configuration needs. Otherwise
   /// `Src Pin #` / `Dst Pin #` stay the tester channels (what the instrument
   /// switched, and what loading the file back needs). With a connector layout
   /// ([connectors], from the netlist the layout was read from) the row also
@@ -156,7 +167,8 @@ class NetlistDoc {
       List<ConnectorDef>? connectors,
       String source = 'Side A',
       String destination = 'Side B',
-      String connector = ''}) {
+      String connector = '',
+      PinMap? pinMap}) {
     ConnectorDef? find(int ch, String side) {
       final cs = connectors;
       if (cs == null) return null;
@@ -174,16 +186,18 @@ class NetlistDoc {
     for (final (hi, lo) in pairs) {
       final a = find(hi, 'L');
       final b = find(lo, 'R');
+      final ma = pinMap?.endA(hi);
+      final mb = pinMap?.endB(lo);
       final r = NetRowDraft();
       r[NCol.net] = 'NET_${++n}';
       r[NCol.source] = source;
-      r[NCol.connA] = a?.name ?? connector;
+      r[NCol.connA] = ma?.conn ?? a?.name ?? connector;
       r[NCol.partA] = a?.partNumber ?? '';
-      r[NCol.labelA] = 'Pin ${a == null ? hi : hi - a.base}';
-      r[NCol.srcPin] = '$hi';
-      r[NCol.dstPin] = '$lo';
-      r[NCol.labelB] = 'Pin ${b == null ? lo : lo - b.base}';
-      r[NCol.connB] = b?.name ?? connector;
+      r[NCol.labelA] = 'Pin ${ma?.pin ?? (a == null ? hi : hi - a.base)}';
+      r[NCol.srcPin] = '${ma?.pin ?? hi}';
+      r[NCol.dstPin] = '${mb?.pin ?? lo}';
+      r[NCol.labelB] = 'Pin ${mb?.pin ?? (b == null ? lo : lo - b.base)}';
+      r[NCol.connB] = mb?.conn ?? b?.name ?? connector;
       r[NCol.partB] = b?.partNumber ?? '';
       r[NCol.destination] = destination;
       d.rows.add(r);

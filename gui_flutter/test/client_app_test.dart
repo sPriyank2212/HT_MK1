@@ -3,6 +3,7 @@
 // chips, the two-stage HV prompts and the DUT ID auto-increment.
 //
 // Set CLIENT_SHOTS_OUT=<dir> to also write a PNG of each state.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -19,7 +20,10 @@ import 'package:ht_mk1_gui/client/client_model.dart';
 import 'package:ht_mk1_gui/design/model.dart';
 import 'package:ht_mk1_gui/client/netlist_doc.dart';
 import 'package:ht_mk1_gui/htproto/connection.dart';
+import 'package:ht_mk1_gui/htproto/codec.dart' as proto;
+import 'package:ht_mk1_gui/htproto/messages.dart' as msg;
 import 'package:ht_mk1_gui/htproto/netlist_file.dart';
+import 'package:ht_mk1_gui/htproto/pin_map.dart';
 import 'package:ht_mk1_gui/htproto/simulator.dart';
 
 const String kNetlistPath = 'required_format/example_netlist27072026.xlsx';
@@ -50,7 +54,11 @@ class Rig {
 }
 
 Future<Rig> newRig(WidgetTester tester,
-    {String scenario = 'pass', int nets = 22, bool connect = true}) async {
+    {String scenario = 'pass',
+    int nets = 22,
+    bool connect = true,
+    String? savePath,
+    Directory? reportsDir}) async {
   final r = Rig();
   await tester.runAsync(() async {
     r.sim = await SimulatorServer.start(makeScenario(scenario, nets: nets),
@@ -65,9 +73,10 @@ Future<Rig> newRig(WidgetTester tester,
       host: '127.0.0.1',
       port: r.sim.port,
       serialLink: false,
+      reportsDir: reportsDir,
       pickNetlistFile: () async =>
           ('example_netlist27072026.xlsx', File(kNetlistPath).readAsBytesSync()),
-      pickSavePath: ({required dialogTitle, required fileName, required allowedExtensions}) async => null,
+      pickSavePath: ({required dialogTitle, required fileName, required allowedExtensions}) async => savePath,
     );
     if (connect) await r.s.connect();
   });
@@ -216,8 +225,6 @@ void main() {
     await waitUntil(tester, () => r.s.running == null && r.s.R['cont'] != null);
     await tester.pump(const Duration(milliseconds: 100));
 
-    // ignore: avoid_print
-    print('DBG rows=${ctl.rows.length} statuses=${ctl.rows.map((x) => x.status.label).toSet()} last=${r.s.logs.last.message}');
     expect(ctl.verdict, 'FAIL');
     final sum = Summary.of(ctl.rows);
     expect(sum.open, greaterThan(0));
@@ -602,6 +609,356 @@ void main() {
     await tester.pump();
     await shot(tester, '21_light');
     await tester.pumpAndSettle(const Duration(seconds: 6));
+  });
+
+
+  testWidgets('Info and About name the model IHT_MK1', (tester) async {
+    addTearDown(tester.view.reset);
+    final r = await newRig(tester, connect: false);
+    await boot(tester, r.s);
+    final ctl = ctlOf(tester);
+    ctl.showTab(ClientTab.info);
+    await tester.pump();
+    expect(find.text('IHT_MK1'), findsOneWidget);
+    expect(find.text('HT_MK1'), findsNothing);
+  });
+
+  testWidgets(
+      'Cross Continuity lists every source pin against every destination pin',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    final r = await newRig(tester);
+    await boot(tester, r.s);
+    final ctl = ctlOf(tester);
+    ctl.setMode(ClientMode.cross);
+    await tester.runAsync(() => ctl.browseNetlist());
+    ctl.start();
+    await tester.pump();
+    await waitUntil(tester, () => r.s.running == null && r.s.crossSweepDone,
+        ms: 60000);
+
+    final srcs = {for (final n in r.s.nets) for (final p in n.pairs) p.hi}.toList()
+      ..sort();
+    final dsts = {for (final n in r.s.nets) for (final p in n.pairs) p.lo}.toList()
+      ..sort();
+    final listed = {
+      for (final n in r.s.nets) for (final p in n.pairs) p.key
+    };
+    final rows = ctl.rows;
+    expect(rows.length, srcs.length * dsts.length,
+        reason: 'one row per source pin x destination pin');
+    // source 1 against destination 1..n, then the next source against 1..n
+    var i = 0;
+    for (final hi in srcs) {
+      for (final lo in dsts) {
+        final row = rows[i++];
+        expect((row.pinA, row.pinB), (hi, lo));
+        expect(row.test, i);
+        expect(
+            row.status,
+            listed.contains('$hi:$lo')
+                ? RowStatus.connected
+                : RowStatus.isolated);
+        // the table reads like the client's: "Side A of J1 pin 4"
+        expect(row.source, startsWith('Side A'));
+        expect(row.destination, startsWith('Side B'));
+      }
+    }
+    // not-listed + open is as it should be: PASS, not a pile of OPEN faults
+    expect(ctl.verdict, 'PASS');
+    final sum = Summary.of(rows);
+    expect(sum.open, 0);
+    expect(sum.miswire, 0);
+    expect(sum.pass, sum.total);
+    // and it is the report's matrix too
+    expect(ctl.sweepReport()!.rows.length, rows.length);
+    expect(ctl.sweepReport()!.meta.pass, isTrue);
+  });
+
+  testWidgets(
+      'Cross Continuity: the automatic report is the whole matrix, as on screen',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    final dir = Directory.systemTemp.createTempSync('ht_autosave_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final r = await newRig(tester, reportsDir: dir);
+    await boot(tester, r.s);
+    final ctl = ctlOf(tester);
+    ctl.setMode(ClientMode.cross);
+    await tester.runAsync(() => ctl.browseNetlist());
+    ctl.start();
+    await tester.pump();
+    await waitUntil(tester, () => r.s.running == null && r.s.crossSweepDone,
+        ms: 60000);
+    // the run's report and the Connector View PDF are both written after it
+    bool has(String tail) =>
+        dir.existsSync() &&
+        dir.listSync().whereType<File>().any(
+            (f) => f.path.endsWith(tail) && f.lengthSync() > 0);
+    await waitUntil(tester, () => has('.csv') && has('_connector.pdf'),
+        ms: 30000);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)));
+    final csv = dir
+        .listSync()
+        .whereType<File>()
+        .singleWhere((f) => f.path.endsWith('.csv'));
+    expect(
+        dir.listSync().whereType<File>().where((f) => f.path.endsWith('.pdf')).length,
+        2,
+        reason: 'the report PDF and the Connector View PDF');
+    final lines = csv.readAsLinesSync().where((l) => l.isNotEmpty).toList();
+    final data = lines.where((l) => !l.startsWith('#')).length - 1; // - header
+    expect(data, ctl.rows.length,
+        reason: 'the automatic report must not be the partial list shown '
+            'while the sweep ran');
+    expect(data, greaterThan(r.s.nets.length));
+  });
+
+  testWidgets('the Connector View is saved as a PDF after a run, and on demand',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    final dir = Directory.systemTemp.createTempSync('ht_cvpdf_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final out = '${dir.path}/manual_connector_view.pdf';
+    final reports = Directory('${dir.path}/reports');
+    final r = await newRig(tester, reportsDir: reports, savePath: out);
+    await boot(tester, r.s);
+    final ctl = ctlOf(tester);
+    await tester.runAsync(() => ctl.browseNetlist());
+    ctl.start();
+    await tester.pump();
+    await waitUntil(tester, () => r.s.running == null && r.s.R['cont'] != null,
+        ms: 60000);
+    List<File> saved() => reports.existsSync()
+        ? reports
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.path.endsWith('_connector.pdf'))
+            .toList()
+        : [];
+    await waitUntil(tester, () => saved().isNotEmpty && saved().first.lengthSync() > 0,
+        ms: 30000);
+    expect(saved().length, 1, reason: 'one connector view per run');
+    // named like the run's own reports, for the DUT that was tested
+    expect(saved().first.uri.pathSegments.last,
+        matches(RegExp(r'^report_\d{8}_\d{6}_HT-0001_connector\.pdf$')));
+    expect(String.fromCharCodes(saved().first.readAsBytesSync().take(5)), '%PDF-');
+    // the tab's own button / File menu entry
+    await tester.runAsync(() => ctl.exportConnectorViewPdf());
+    expect(File(out).existsSync(), isTrue);
+    expect(File(out).lengthSync(), greaterThan(2000));
+  });
+
+  testWidgets('Cross Continuity: an open wire and a miswire fail the matrix',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    final r = await newRig(tester, scenario: 'opens_shorts', nets: 20);
+    await boot(tester, r.s);
+    final ctl = ctlOf(tester);
+    ctl.setMode(ClientMode.cross);
+    await tester.runAsync(() => ctl.browseNetlist());
+    ctl.start();
+    await tester.pump();
+    await waitUntil(tester, () => r.s.running == null && r.s.crossSweepDone,
+        ms: 60000);
+    var rows = ctl.rows;
+    final open = rows.where((x) => x.status == RowStatus.notConnected).toList();
+    expect(open, isNotEmpty, reason: 'a listed wire the sweep did not find');
+    expect(ctl.verdict, 'FAIL');
+    expect(ctl.sweepReport()!.meta.pass, isFalse);
+
+    // a connection between two netlist pins that the netlist does not list
+    final listed = {
+      for (final n in r.s.nets) for (final p in n.pairs) p.key
+    };
+    final srcs = {for (final n in r.s.nets) for (final p in n.pairs) p.hi};
+    final dsts = {for (final n in r.s.nets) for (final p in n.pairs) p.lo};
+    (int, int)? odd;
+    for (final hi in srcs) {
+      for (final lo in dsts) {
+        if (!listed.contains('$hi:$lo')) odd ??= (hi, lo);
+      }
+    }
+    r.s.cmode = 'cross';
+    r.s.runKind = 'cont';
+    r.s.onEvent(msg.ContResult(
+        hi: odd!.$1, lo: odd.$2, status: proto.ContStatus.pass));
+    r.s.runKind = null;
+    rows = ctl.rows;
+    expect(
+        rows
+            .where((x) => x.status == RowStatus.miswire)
+            .map((x) => (x.pinA, x.pinB)),
+        [odd]);
+    expect(Summary.of(rows).miswire, 1);
+  });
+
+  testWidgets(
+      'connector configuration: netlists in connector pins, shown as connector pins',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    final r = await newRig(tester);
+    await boot(tester, r.s);
+    final ctl = ctlOf(tester);
+
+    // Configuration tab: nothing loaded yet
+    ctl.showTab(ClientTab.config);
+    await tester.pump();
+    expect(find.text('No connector configuration loaded - pins are tester channels.'),
+        findsOneWidget);
+
+    expect(
+        ctl.loadConnectorConfigBytes(
+            'connector_config_example.xlsx', PinMap.example().toXlsx()),
+        isTrue);
+    await tester.pump();
+    expect(r.s.pinMap, isNotNull);
+    expect(find.textContaining('connector_config_example.xlsx: 61 channels on 6 connectors'),
+        findsOneWidget);
+    expect(find.text('J1'), findsWidgets);
+    await shot(tester, '22_config_connector_configuration');
+
+    // a netlist written in J1 / J2 pins, as the harness drawing has it
+    // (20 wires, J1 pins 10 and 12 crossed on the way to J2: a run this long
+    // outlasts the zero-delay simulator's command round trip)
+    final pairs = [
+      for (var a = 1; a <= 20; a++) (a, a == 10 ? 12 : (a == 12 ? 10 : a)),
+    ];
+    final doc = NetlistDoc(NetlistKind.mtx, name: 'harness.xlsx');
+    for (final (a, b) in pairs) {
+      final row = doc.addRow(connA: 'J1', connB: 'J2');
+      row[NCol.srcPin] = '$a';
+      row[NCol.dstPin] = '$b';
+    }
+    expect(
+        await tester.runAsync(
+            () => r.s.loadMtxNetlistBytes('harness.xlsx', doc.toXlsx())),
+        isTrue);
+    // the instrument is given channels: J1 pin 1 is tester channel 10
+    expect([for (final p in r.s.mtxRows) (p.hi, p.lo)],
+        [for (final (a, b) in pairs) (9 + a, 9 + b)]);
+    // the netlist list in the left panel reads connector pins too: NET_2 is
+    // J1 pin 2 (tester channel 11)
+    await tester.pump();
+    expect(find.text('Pin 2'), findsWidgets);
+    expect(find.text('Pin 11'), findsNothing);
+
+    // ...and every table shows the connector's pins
+    ctl.setMode(ClientMode.continuity);
+    ctl.start();
+    await waitUntil(tester, () => r.s.running == null && r.s.R['cont'] != null);
+    await tester.pump(const Duration(milliseconds: 100));
+    final rows = ctl.rows;
+    expect([for (final x in rows) (x.connA, x.pinA, x.connB, x.pinB)],
+        [for (final (a, b) in pairs) ('J1', a, 'J2', b)]);
+    expect(rows.first.labelA, 'Pin 1');
+    expect(rows[9].labelA, 'Pin 10');
+    expect(rows[9].labelB, 'Pin 12');
+    ctl.showTab(ClientTab.connector);
+    await tester.pump();
+    await shot(tester, '24_connector_view_connector_pins');
+
+    // the editor opens the same connector pins, so Apply loads it back unchanged
+    final back = ctl.loadedNetlistDoc(NetlistKind.mtx)!;
+    expect([for (final x in back.rows) (x[NCol.srcPin], x[NCol.connA])],
+        [for (final (a, _) in pairs) ('$a', 'J1')]);
+
+    // Cross Continuity: the matrix is in connector pins as well
+    ctl.setMode(ClientMode.cross);
+    ctl.start();
+    await tester.pump();
+    await waitUntil(tester, () => r.s.crossSweepDone, ms: 20000);
+    final cross = ctl.rows;
+    expect(cross.length, 20 * 20);
+    expect(cross.first.source, 'Side A of J1 pin 1');
+    expect(cross.first.destination, 'Side B of J2 pin 1');
+    expect(cross.last.source, 'Side A of J1 pin 20');
+    expect(cross.last.destination, 'Side B of J2 pin 20');
+    expect(ctl.verdict, 'PASS');
+    ctl.showTab(ClientTab.results);
+    await tester.pump();
+    await shot(tester, '23_cross_matrix_connector_pins');
+
+    // a pin that is not on a configured connector refuses the netlist
+    final bad = NetlistDoc(NetlistKind.mtx, name: 'bad.xlsx');
+    final row = bad.addRow(connA: 'J1', connB: 'J2');
+    row[NCol.srcPin] = '38'; // J1 is a DB37
+    row[NCol.dstPin] = '1';
+    expect(
+        await tester.runAsync(
+            () => r.s.loadMtxNetlistBytes('bad.xlsx', bad.toXlsx())),
+        isFalse);
+    expect(r.s.nlMtx.name, 'harness.xlsx', reason: 'the loaded netlist stays');
+    expect(r.s.logs.any((l) => l.message.contains('J1 pin 38')), isTrue);
+
+    // Clear puts the channels back
+    ctl.clearConnectorConfig();
+    expect(r.s.pinMap, isNull);
+    expect(ctl.rows.first.pinA, 10);
+    await tester.pumpAndSettle(const Duration(seconds: 6));
+  });
+
+  testWidgets('connector configuration: refused sheets say why; it is kept across restarts',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    final dir = Directory.systemTemp.createTempSync('ht_cfg_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final r = await newRig(tester, connect: false);
+    await boot(tester, r.s);
+    final ctl = ClientController(r.s, dataDir: dir);
+
+    // a sheet with a duplicate channel is refused, the reason is kept
+    final bad = Uint8List.fromList(utf8.encode(
+        'Channel,Src Conn ID,Src Pin\n1,J1,1\n1,J1,2\n'));
+    expect(ctl.loadConnectorConfigBytes('bad.csv', bad), isFalse);
+    expect(ctl.configProblem, contains('Channel 1 is listed twice'));
+    expect(r.s.pinMap, isNull);
+
+    expect(
+        ctl.loadConnectorConfigBytes(
+            'my_config.xlsx', PinMap.example().toXlsx()),
+        isTrue);
+    expect(ctl.configProblem, isNull);
+
+    // a new controller on the same folder picks it up
+    final r2 = await newRig(tester, connect: false);
+    final ctl2 = ClientController(r2.s, dataDir: dir);
+    expect(r2.s.pinMap, isNotNull);
+    expect(r2.s.pinMapName, 'my_config.xlsx');
+    expect(r2.s.pinMap!.channels.length, 61);
+
+    ctl2.clearConnectorConfig();
+    final r3 = await newRig(tester, connect: false);
+    final ctl3 = ClientController(r3.s, dataDir: dir);
+    expect(r3.s.pinMap, isNull, reason: 'Clear is kept too');
+    for (final c in [ctl, ctl2, ctl3]) {
+      c.dispose(); // cancels the toasts' timers
+    }
+  });
+
+  testWidgets('connector configuration: Export and Example write a sheet that loads back',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    final dir = Directory.systemTemp.createTempSync('ht_cfg_out_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final out = '${dir.path}/connector_config_example.xlsx';
+    final r = await newRig(tester, connect: false, savePath: out);
+    await boot(tester, r.s);
+    final ctl = ctlOf(tester);
+
+    expect(await tester.runAsync(() => ctl.saveConnectorConfigExample()), out);
+    final example = PinMap.parse(File(out).readAsBytesSync(), fileName: 'x.xlsx');
+    expect(example.channels.length, 61);
+    expect(example.endA(10)!.toString(), 'J1 pin 1');
+
+    // Export needs a configuration to export
+    File(out).deleteSync();
+    expect(await tester.runAsync(() => ctl.exportConnectorConfig()), isNull);
+    ctl.loadConnectorConfigBytes('c.xlsx', PinMap.example().toXlsx());
+    expect(await tester.runAsync(() => ctl.exportConnectorConfig()), out);
+    expect(PinMap.parse(File(out).readAsBytesSync(), fileName: 'x.xlsx').channels.length,
+        61);
   });
 
   test('DUT id increments its trailing number like the client', () {

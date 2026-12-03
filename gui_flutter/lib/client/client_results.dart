@@ -13,6 +13,7 @@ import 'client_widgets.dart';
 Color statusColor(ClientColors c, RowStatus s) => switch (s) {
       RowStatus.connected || RowStatus.pass => c.green,
       RowStatus.miswire => c.amber,
+      RowStatus.isolated => c.untested,
       _ => c.red,
     };
 

@@ -224,6 +224,7 @@ class _MenuRow extends StatelessWidget {
                 const Divider(height: 1),
                 mi('Save Results as CSV…', ctl.exportCsv, hint: 'Ctrl+S'),
                 mi('Export PDF Report…', ctl.exportPdf, hint: 'Ctrl+P'),
+                mi('Export Connector View PDF…', ctl.exportConnectorViewPdf),
                 mi('Open Result Folder', ctl.openResultFolder),
                 const Divider(height: 1),
                 mi('Exit', () => SystemNavigator.pop(), hint: 'Alt+F4'),

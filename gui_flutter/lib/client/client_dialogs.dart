@@ -566,7 +566,7 @@ Future<void> showAbout(BuildContext context, AppState s) {
                   style: ctext(ctx, size: 18, weight: FontWeight.w700)),
               const SizedBox(height: 10),
               for (final (k, v) in [
-                ('Model', 'HT_MK1'),
+                ('Model', 'IHT_MK1'),
                 ('Product code', 'I2PL-IHT-MKI'),
                 ('Application', kBuildStamp),
                 ('Protocol', '1.0'),

@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ht_mk1_gui/app/pdf_fonts.dart';
 import 'package:ht_mk1_gui/app/report.dart';
+import 'package:ht_mk1_gui/client/client_connector_data.dart';
+import 'package:ht_mk1_gui/client/client_model.dart';
 import 'package:ht_mk1_gui/client/client_report.dart';
 import 'package:ht_mk1_gui/htproto/netlist_file.dart';
 
@@ -171,6 +173,78 @@ void main() {
       final b = await f.contPdf(ContReport(meta(pass: false), contRows(8)));
       expectPdf(b);
       if (out != null) File('$out/cont_small.pdf').writeAsBytesSync(b);
+    });
+
+    test('a Cross Continuity matrix longer than 20 pages still makes a PDF',
+        () async {
+      // 1,400 rows = a 37 x 37 matrix: the PDF library stops at 20 pages by
+      // default, which a matrix of this size runs past
+      final rows = [
+        for (var i = 1; i <= 1400; i++)
+          ContReportRow(
+              testNum: i,
+              srcPin: i % 37 + 1,
+              dstPin: i ~/ 37 + 1,
+              status: i % 100 == 0 ? 'CONNECTED' : 'NOT CONNECTED',
+              expectedOpen: i % 100 != 0),
+      ];
+      expectPdf(await f.contPdf(ContReport(meta(), rows, label: 'Cross Continuity')));
+    });
+
+    test('a huge matrix leaves the correctly isolated rows out of the PDF only',
+        () async {
+      const n = kPdfMaxRows + 500;
+      final rows = [
+        for (var i = 1; i <= n; i++)
+          ContReportRow(
+              testNum: i,
+              srcPin: i % 97 + 1,
+              dstPin: i ~/ 97 + 1,
+              status: i % 100 == 0 ? 'CONNECTED' : 'NOT CONNECTED',
+              expectedOpen: i % 100 != 0),
+      ];
+      final r = ContReport(meta(), rows, label: 'Cross Continuity');
+      final sw = Stopwatch()..start();
+      expectPdf(await f.contPdf(r));
+      expect(sw.elapsed.inSeconds, lessThan(30),
+          reason: 'only the ${n ~/ 100} rows that matter are laid out');
+      // the CSV keeps every row
+      expect(f.contCsv(r).trim().split(RegExp(r'\r?\n')).length, greaterThan(n));
+    });
+
+    test('the Connector View makes a PDF: connectors, wires, HV rows', () async {
+      ConnGroup grp(String l, String r, int n, {int bad = -1}) {
+        final g = ConnGroup(l, r);
+        for (var i = 1; i <= n; i++) {
+          final st = i == bad
+              ? ConnState.fail
+              : (i % 9 == 0 ? ConnState.untested : ConnState.pass);
+          g.wires.add(ConnWire(i, i, i + 36, 'Pin $i', 'Pin ${i + 36}', st,
+              st == ConnState.fail
+                  ? 'NOT CONNECTED'
+                  : (st == ConnState.untested ? 'UNTESTED' : 'PASS')));
+        }
+        return g;
+      }
+
+      final d = ConnViewData(ClientMode.continuity, [
+        grp('J1', 'J2', 30, bad: 7),
+        grp('J3', 'J4', 12),
+      ], [
+        const ConnHv('NET_A', 'HV1', 'HS3', 812.5, 'PASS'),
+        const ConnHv('NET_B', 'HV1', 'HS4', 0.4, 'FAIL'),
+      ]);
+      expect(d.verdict, 'FAIL');
+      expect(d.wires, 42);
+      final b = await connViewPdf(d, meta());
+      expectPdf(b);
+      if (out != null) File('$out/connector_view.pdf').writeAsBytesSync(b);
+      // all good, nothing untested: PASS; nothing run: NOT RUN
+      final ok = ConnGroup('J1', 'J2')..wires.add(ConnWire(1, 1, 1, 'a', 'b', ConnState.pass, 'PASS'));
+      expect(ConnViewData(ClientMode.continuity, [ok], null).verdict, 'PASS');
+      final none = ConnGroup('J1', 'J2')..wires.add(ConnWire(1, 1, 1, 'a', 'b', ConnState.untested, 'UNTESTED'));
+      expect(ConnViewData(ClientMode.continuity, [none], null).verdict, 'NOT RUN');
+      expectPdf(await connViewPdf(ConnViewData(ClientMode.insulation, const [], const []), meta()));
     });
 
     test('empty report says so', () async {

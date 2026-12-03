@@ -26,6 +26,7 @@ import '../app/report.dart';
 import '../app/pdf_fonts.dart';
 import '../app/report_format.dart';
 import '../htproto/netlist_file.dart' show WireMeta;
+import 'client_connector_data.dart';
 
 // ---------------------------------------------------------------------------
 // shared
@@ -36,6 +37,15 @@ final PdfColor kRptNavy = PdfColor.fromHex('#1F4E79');
 final PdfColor kRptSubtitle = PdfColor.fromHex('#4472C4');
 final PdfColor kRptPassBg = PdfColor.fromHex('#D5E8D4');
 final PdfColor kRptFailBg = PdfColor.fromHex('#F8CECC');
+
+/// A `NOT CONNECTED` that is as it should be (Cross Continuity matrix).
+final PdfColor kRptNeutralBg = PdfColor.fromHex('#E7E6E6');
+
+/// A report with more rows than this leaves the correctly isolated rows of a
+/// Cross Continuity matrix out of the PDF (the CSV keeps every row): the PDF
+/// library lays a table out in time that grows with the square of its length
+/// (2,500 rows take 5 s, 10,000 take over a minute).
+const int kPdfMaxRows = 3000;
 
 /// The model's "unknown" placeholder is an em dash; the client's report prints
 /// a blank for a field it has no value for.
@@ -210,13 +220,23 @@ class ClientReportFormat extends ReportFormat {
   @override
   Future<Uint8List> contPdf(ContReport r) {
     final good = r.rows.where((x) => x.status == 'CONNECTED').length;
+    // a very long matrix: the PDF lists only the rows that matter
+    final trim = r.rows.length > kPdfMaxRows;
+    final shown = trim ? [for (final x in r.rows) if (!x.expectedOpen) x] : r.rows;
     return _pdf(
       title:
           'Integrated Harness Tester MKI Test Report - ${r.label.isEmpty ? 'Continuity' : r.label}',
       meta: r.meta,
       totalLabel: 'Total Pins Tested:',
       total: r.rows.length,
-      extraMeta: const [],
+      extraMeta: [
+        if (trim)
+          [
+            'Not listed:',
+            '${r.rows.length - shown.length} combinations that are NOT '
+                'CONNECTED, as the netlist expects (all rows are in the CSV report)',
+          ],
+      ],
       summaryHeaders: const ['Total', 'CONNECTED', 'NOT CONNECTED'],
       summaryValues: ['${r.rows.length}', '$good', '${r.rows.length - good}'],
       summaryTints: const [null, true, false],
@@ -231,7 +251,7 @@ class ClientReportFormat extends ReportFormat {
       ],
       statusCol: 6,
       rows: [
-        for (final x in r.rows)
+        for (final x in shown)
           _wireRow(
             testNum: x.testNum,
             srcPart: x.srcPartNumber,
@@ -246,6 +266,7 @@ class ClientReportFormat extends ReportFormat {
             w: x.wire,
           ).map((c) => '$c').toList(),
       ],
+      neutral: [for (final x in shown) x.expectedOpen],
       isGood: (row) => row[6] == 'CONNECTED',
     );
   }
@@ -329,6 +350,317 @@ class ClientReportFormat extends ReportFormat {
       isGood: (row) => row[7] == 'PASS',
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// the Connector View
+// ---------------------------------------------------------------------------
+
+final PdfColor _cvPass = PdfColor.fromHex('#28A745');
+final PdfColor _cvFail = PdfColor.fromHex('#DC3545');
+final PdfColor _cvUntested = PdfColor.fromHex('#94A3B8');
+final PdfColor _cvAmber = PdfColor.fromHex('#D97706');
+final PdfColor _cvHv = PdfColor.fromHex('#0284C7');
+final PdfColor _cvBody = PdfColor.fromHex('#F1F5F9');
+final PdfColor _cvTitle = PdfColor.fromHex('#E2E8F0');
+
+PdfColor _cvColour(ConnState s) => switch (s) {
+      ConnState.pass => _cvPass,
+      ConnState.fail => _cvFail,
+      ConnState.miswire || ConnState.running => _cvAmber,
+      ConnState.untested => _cvUntested,
+    };
+
+/// The Connector View on paper: the same wiring diagram as the tab - a source
+/// connector on the left, a destination connector on the right, one row per
+/// wire with its `W<n>` tag and result in between - under the client's page
+/// header. [meta] carries the DUT, operator and netlist; its `pass` is ignored
+/// (the banner is [ConnViewData.verdict], which can also be `NOT RUN`).
+Future<Uint8List> connViewPdf(ConnViewData d, ReportMeta meta) async {
+  final logo = await _logo();
+  final doc = pw.Document(theme: await loadPdfTheme());
+  final navy = kRptNavy;
+  final verdict = d.verdict;
+  final verdictColour = switch (verdict) {
+    'PASS' => PdfColor.fromHex('#008000'),
+    'FAIL' => PdfColors.red,
+    _ => PdfColors.grey700,
+  };
+
+  pw.Widget heading(String t) => pw.Padding(
+        padding: const pw.EdgeInsets.only(top: 14, bottom: 8),
+        child: pw.Text(t,
+            style: pw.TextStyle(
+                fontSize: 13, fontWeight: pw.FontWeight.bold, color: navy)),
+      );
+
+  pw.Widget band(String t, PdfColor bg) => pw.Container(
+        height: 20,
+        margin: const pw.EdgeInsets.only(top: 10, bottom: 6),
+        alignment: pw.Alignment.center,
+        decoration:
+            pw.BoxDecoration(color: bg, borderRadius: pw.BorderRadius.circular(4)),
+        child: pw.Text(t,
+            style: pw.TextStyle(
+                fontSize: 9,
+                fontWeight: pw.FontWeight.bold,
+                color: PdfColors.white)),
+      );
+
+  pw.Widget pin(String n, PdfColor c) => pw.Container(
+        constraints: const pw.BoxConstraints(minWidth: 20),
+        height: 14,
+        padding: const pw.EdgeInsets.symmetric(horizontal: 4),
+        alignment: pw.Alignment.center,
+        decoration: pw.BoxDecoration(
+          color: PdfColors.white,
+          border: pw.Border.all(color: c, width: 1.1),
+          borderRadius: pw.BorderRadius.circular(7),
+        ),
+        child: pw.Text(n,
+            style: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold)),
+      );
+
+  const boxW = 2.9 * _in;
+  const rowH = 24.0;
+  final side = pw.BorderSide(color: navy, width: 1);
+
+  pw.Widget title(String t) => pw.Container(
+        width: boxW,
+        height: 16,
+        alignment: pw.Alignment.center,
+        decoration: pw.BoxDecoration(
+          color: _cvTitle,
+          border: pw.Border(top: side, left: side, right: side),
+        ),
+        child: pw.Text(t.isEmpty ? '-' : t,
+            style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
+      );
+
+  pw.Widget connTitles(ConnGroup g) => pw.Row(children: [
+        title(g.left),
+        pw.Expanded(child: pw.SizedBox()),
+        title(g.right),
+      ]);
+
+  pw.Widget wireRow(ConnWire w, {required bool last}) {
+    final col = _cvColour(w.state);
+    pw.Widget box(List<pw.Widget> kids, pw.MainAxisAlignment al) => pw.Container(
+          width: boxW,
+          height: rowH,
+          padding: const pw.EdgeInsets.symmetric(horizontal: 6),
+          decoration: pw.BoxDecoration(
+            color: _cvBody,
+            border: pw.Border(
+                left: side,
+                right: side,
+                bottom: last ? side : pw.BorderSide.none),
+          ),
+          child: pw.Row(mainAxisAlignment: al, children: kids),
+        );
+    pw.Widget label(String t, pw.TextAlign a) => pw.Flexible(
+          child: pw.Text(t,
+              maxLines: 1,
+              textAlign: a,
+              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey800)),
+        );
+    return pw.Row(children: [
+      box([
+        label(w.labelA, pw.TextAlign.right),
+        pw.SizedBox(width: 5),
+        pin('${w.hi}', col),
+      ], pw.MainAxisAlignment.end),
+      pw.Expanded(
+        child: pw.SizedBox(
+          height: rowH,
+          child: pw.Stack(alignment: pw.Alignment.center, children: [
+            pw.Positioned(
+              left: 4,
+              top: 1,
+              child: pw.Text('W${w.index}',
+                  style: pw.TextStyle(
+                      fontSize: 6.5,
+                      fontStyle: pw.FontStyle.italic,
+                      color: PdfColors.grey600)),
+            ),
+            pw.Container(height: 1.5, color: col),
+            pw.Container(
+              padding: const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+              decoration: pw.BoxDecoration(
+                color: PdfColors.white,
+                border: pw.Border.all(color: col, width: 1),
+                borderRadius: pw.BorderRadius.circular(8),
+              ),
+              child: pw.Text(w.text,
+                  style: pw.TextStyle(
+                      fontSize: 7, fontWeight: pw.FontWeight.bold, color: col)),
+            ),
+          ]),
+        ),
+      ),
+      box([
+        pin('${w.lo}', col),
+        pw.SizedBox(width: 5),
+        label(w.labelB, pw.TextAlign.left),
+      ], pw.MainAxisAlignment.start),
+    ]);
+  }
+
+  pw.Widget legendDot(String t, PdfColor c) => pw.Row(
+        mainAxisSize: pw.MainAxisSize.min,
+        children: [
+          pw.Container(
+              width: 6,
+              height: 6,
+              decoration: pw.BoxDecoration(color: c, shape: pw.BoxShape.circle)),
+          pw.SizedBox(width: 4),
+          pw.Text(t, style: const pw.TextStyle(fontSize: 8)),
+        ],
+      );
+
+  final metaRows = <List<String>>[
+    ['Date/Time:', ReportMeta.stampDateTime(meta.when)],
+    ['Operator:', meta.operatorName],
+    ['Profile:', meta.profile],
+    ['Netlist:', meta.netlistName ?? '(none / auto-scan)'],
+    ['Test Duration:', clientDuration(meta.testDuration)],
+    ['Total Wires Drawn:', '${d.wires}'],
+  ];
+  final hv = d.hv;
+  final fails = d.count(ConnState.fail);
+  final miswires = d.count(ConnState.miswire);
+
+  doc.addPage(pw.MultiPage(
+    pageFormat: PdfPageFormat.letter.landscape,
+    maxPages: 100000,
+    margin: const pw.EdgeInsets.fromLTRB(0.4 * _in, 0.8 * _in, 0.4 * _in, 0.8 * _in),
+    footer: (ctx) => pw.Container(
+      alignment: pw.Alignment.center,
+      child: pw.Text('Page ${ctx.pageNumber} of ${ctx.pagesCount}',
+          style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey)),
+    ),
+    build: (ctx) => [
+      if (logo != null)
+        pw.Center(child: pw.Image(logo, width: 1.2 * _in, height: 1.2 * _in)),
+      pw.SizedBox(height: 0.2 * _in),
+      pw.Center(
+        child: pw.Padding(
+          padding: const pw.EdgeInsets.only(bottom: 16),
+          child: pw.Text('Integrated Harness Tester MKI Connector View',
+              style: pw.TextStyle(
+                  fontSize: 20, fontWeight: pw.FontWeight.bold, color: navy)),
+        ),
+      ),
+      pw.Center(
+        child: pw.Padding(
+          padding: const pw.EdgeInsets.only(bottom: 20),
+          child: pw.Text('DUT: ${meta.dutId}',
+              style: pw.TextStyle(fontSize: 12, color: kRptSubtitle)),
+        ),
+      ),
+      pw.Center(
+        child: pw.Text('VERDICT: $verdict',
+            style: pw.TextStyle(fontSize: 14, color: verdictColour)),
+      ),
+      pw.SizedBox(height: 0.2 * _in),
+      _centredTable(metaRows, const [1.8, 4.3]),
+      heading('Summary'),
+      pw.Center(
+        child: pw.Table(
+          tableWidth: pw.TableWidth.min,
+          border: pw.TableBorder.all(color: PdfColors.grey, width: 0.5),
+          columnWidths: {
+            for (var i = 0; i < 5; i++) i: const pw.FixedColumnWidth(1.3 * _in),
+          },
+          children: [
+            pw.TableRow(
+              decoration: pw.BoxDecoration(color: navy),
+              children: [
+                for (final h in const ['Wires', 'PASS', 'FAIL', 'MISWIRE', 'UNTESTED'])
+                  _cell(h, 11, fg: PdfColors.grey100, bold: true),
+              ],
+            ),
+            pw.TableRow(children: [
+              _cell('${d.wires}', 11),
+              _cell('${d.count(ConnState.pass)}', 11, bg: kRptPassBg),
+              _cell('$fails', 11, bg: fails > 0 ? kRptFailBg : null),
+              _cell('$miswires', 11, bg: miswires > 0 ? kRptFailBg : null),
+              _cell(
+                  '${d.count(ConnState.untested) + d.count(ConnState.running)}', 11),
+            ]),
+          ],
+        ),
+      ),
+      if (d.groups.isNotEmpty) ...[
+        // the diagram starts on its own page: a wire or two under the summary
+        // would not read as a connector
+        pw.NewPage(),
+        band(connBandText(d.mode).replaceAll('↔', '-'), kRptNavy),
+        for (final g in d.groups) ...[
+          pw.SizedBox(height: 8),
+          connTitles(g),
+          for (var i = 0; i < g.wires.length; i++)
+            wireRow(g.wires[i], last: i == g.wires.length - 1),
+        ],
+      ],
+      if (hv != null) ...[
+        band(connHvBandText.replaceAll('↔', '-'), PdfColor.fromHex('#92600A')),
+        if (hv.isEmpty)
+          pw.Text('Not run yet.', style: const pw.TextStyle(fontSize: 10))
+        else
+          pw.Table(
+            border: pw.TableBorder.all(color: PdfColors.grey, width: 0.5),
+            columnWidths: const {
+              0: pw.FlexColumnWidth(3),
+              1: pw.FlexColumnWidth(2),
+              2: pw.FlexColumnWidth(2),
+              3: pw.FlexColumnWidth(1.5),
+            },
+            children: [
+              pw.TableRow(
+                repeat: true,
+                decoration: pw.BoxDecoration(color: navy),
+                children: [
+                  for (final h in const [
+                    'Net',
+                    'HV Card . HS Pin',
+                    'Insulation (MOhm)',
+                    'Status'
+                  ])
+                    _cell(h, 7.5, fg: PdfColors.grey100, bold: true, wrap: false),
+                ],
+              ),
+              for (final r in hv)
+                pw.TableRow(children: [
+                  _cell(r.net, 8),
+                  _cell('${r.card} . ${r.pin}', 8),
+                  _cell(r.mohm.toStringAsFixed(1), 8, fg: _cvHv, bold: true),
+                  _cell(r.status, 8,
+                      bold: true,
+                      bg: r.status == 'PASS' ? kRptPassBg : kRptFailBg),
+                ]),
+            ],
+          ),
+      ],
+      pw.SizedBox(height: 0.2 * _in),
+      pw.Center(
+        child: pw.Wrap(spacing: 18, children: [
+          legendDot('UNTESTED', _cvUntested),
+          legendDot('PASS', _cvPass),
+          legendDot('FAIL', _cvFail),
+          legendDot('MISWIRE', _cvAmber),
+          legendDot('HV RESULT', _cvHv),
+        ]),
+      ),
+      pw.SizedBox(height: 0.15 * _in),
+      pw.Center(
+        child: pw.Text('End of the report',
+            style: pw.TextStyle(
+                fontSize: 9, fontWeight: pw.FontWeight.bold, color: navy)),
+      ),
+    ],
+  ));
+  return doc.save();
 }
 
 // ---------------------------------------------------------------------------
@@ -419,6 +751,9 @@ Future<Uint8List> _pdf({
   required int statusCol,
   required List<List<String>> rows,
   required bool Function(List<String> row) isGood,
+
+  /// per row: true = a status that is as expected, painted grey, not red
+  List<bool>? neutral,
 }) async {
   final logo = await _logo();
   final doc = pw.Document(theme: await loadPdfTheme());
@@ -447,15 +782,17 @@ Future<Uint8List> _pdf({
                 _cell(h, 6.5, fg: PdfColors.grey100, bold: true, wrap: false),
             ],
           ),
-          for (final row in rows)
+          for (var i = 0; i < rows.length; i++)
             pw.TableRow(children: [
-              for (var c = 0; c < row.length; c++)
+              for (var c = 0; c < rows[i].length; c++)
                 _cell(
-                  row[c],
+                  rows[i][c],
                   7.5,
                   bold: c == statusCol,
                   bg: c == statusCol
-                      ? (isGood(row) ? kRptPassBg : kRptFailBg)
+                      ? (neutral != null && neutral[i]
+                          ? kRptNeutralBg
+                          : (isGood(rows[i]) ? kRptPassBg : kRptFailBg))
                       : null,
                 ),
             ]),
@@ -482,6 +819,9 @@ Future<Uint8List> _pdf({
 
   doc.addPage(pw.MultiPage(
     pageFormat: pageFormat,
+    // The package stops at 20 pages by default: a Cross Continuity matrix (every
+    // source pin against every destination pin) is far longer than that.
+    maxPages: 100000,
     margin: const pw.EdgeInsets.fromLTRB(0.4 * _in, 0.8 * _in, 0.4 * _in, 0.8 * _in),
     footer: (ctx) => pw.Container(
       alignment: pw.Alignment.center,

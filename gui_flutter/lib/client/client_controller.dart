@@ -19,6 +19,8 @@ import '../app/report.dart';
 import '../design/model.dart' show kFix;
 import '../htproto/netlist_file.dart' show WireMeta;
 import '../htproto/netlist_formats.dart';
+import '../htproto/pin_map.dart';
+import 'client_connector_data.dart';
 import 'client_model.dart';
 import 'client_report.dart';
 import 'netlist_doc.dart';
@@ -139,6 +141,7 @@ class ClientController extends ChangeNotifier {
     _loadSettings();
     _loadProfiles();
     _applyProfileToState();
+    _loadConnectorConfig();
     s.addListener(_onState);
   }
 
@@ -375,6 +378,7 @@ class ClientController extends ChangeNotifier {
       _multiActive = false;
       multiCompleted = _multiVerdicts.length == _multiTotal &&
           !_multiVerdicts.values.contains('FAIL');
+      unawaited(_saveConnectorViewPdf());
       _finishDutId();
       notifyListeners();
       return;
@@ -419,8 +423,7 @@ class ClientController extends ChangeNotifier {
         passed = s.R['hv'] == 'pass';
       case ClientMode.cross:
         final rs = rowsFor(s, ClientMode.cross, autoScan: false);
-        passed =
-            rs.isNotEmpty && rs.every((r) => r.status == RowStatus.connected);
+        passed = rs.isNotEmpty && rs.every((r) => r.status.good);
       default:
         return;
     }
@@ -469,6 +472,7 @@ class ClientController extends ChangeNotifier {
       pairs,
       name: 'autoscan_netlist_${_stamp(DateTime.now())}.xlsx',
       connectors: layout ? kFix.connectors : null,
+      pinMap: s.pinMap,
       source: source.isEmpty ? 'Side A' : source,
       destination: destination.isEmpty ? 'Side B' : destination,
       connector: connector,
@@ -549,6 +553,7 @@ class ClientController extends ChangeNotifier {
     }
     final wasSweep = autoScan || mode == ClientMode.cross;
     if (wasSweep) unawaited(_saveSweepReport());
+    unawaited(_saveConnectorViewPdf());
     _finishDutId();
     _scheduleOutputSave();
   }
@@ -577,11 +582,63 @@ class ClientController extends ChangeNotifier {
     }
   }
 
+  /// What the Connector View shows right now.
+  ConnViewData connectorView() =>
+      connViewData(s, viewMode: viewMode, autoScan: autoScan);
+
+  /// The Connector View as a client-format PDF; null when it shows nothing yet.
+  Future<Uint8List?> connectorViewPdf() async {
+    final d = connectorView();
+    if (d.wires == 0 && d.hv == null) return null;
+    final v = d.verdict;
+    return connViewPdf(d, metaFor(s, pass: v == 'PASS', duration: lastDuration));
+  }
+
+  /// Writes the Connector View PDF next to the run's other reports, as soon as
+  /// a run finishes (`report_<time>_<DUT>_connector.pdf`). Called before the
+  /// DUT ID moves on, like the CSV/PDF of the run itself, so both carry the
+  /// ID of the unit that was tested.
+  Future<void> _saveConnectorViewPdf() async {
+    final dir = s.reportsDir;
+    if (dir == null) return;
+    try {
+      // everything that reads live state happens before the first await
+      final stem =
+          '${dir.path}${Platform.pathSeparator}${s.reportFormat.fileStem('connector', _stamp(DateTime.now()), s.dutId)}';
+      final bytes = connectorViewPdf();
+      final pdf = await bytes;
+      if (pdf == null) return;
+      dir.createSync(recursive: true);
+      await File('$stem.pdf').writeAsBytes(pdf);
+      s.log('ok', 'rpt', 'connector view saved to $stem.pdf');
+    } on Object catch (e) {
+      s.log('warn', 'rpt', 'could not save the connector view automatically: $e');
+    }
+  }
+
+  /// File menu / Connector View tab: save the Connector View as a PDF.
+  Future<void> exportConnectorViewPdf() async {
+    final pdf = await connectorViewPdf();
+    if (pdf == null) {
+      showToast('The Connector View has nothing to export yet', kind: 'warning');
+      return;
+    }
+    final path = await s.pickSavePath(
+      dialogTitle: 'Export Connector View as PDF',
+      fileName:
+          '${s.reportFormat.fileStem('connector', _stamp(DateTime.now()), s.dutId)}.pdf',
+      allowedExtensions: ['pdf'],
+    );
+    if (path == null) return;
+    await File(path).writeAsBytes(pdf);
+    showToast('Saved ${File(path).uri.pathSegments.last}', kind: 'success');
+  }
+
   /// A client-format continuity report of the sweep currently on screen.
   ContReport? sweepReport() {
     final rs = rows;
     if (rs.isEmpty) return null;
-    final pass = rs.every((r) => r.status == RowStatus.connected);
+    final pass = rs.every((r) => r.status.good);
     return ContReport(
       metaFor(s, pass: pass),
       [
@@ -595,6 +652,7 @@ class ClientController extends ChangeNotifier {
               RowStatus.miswire => 'MISWIRE',
               _ => 'NOT CONNECTED',
             },
+            expectedOpen: r.status == RowStatus.isolated,
             srcConnId: r.connA,
             srcPinLabel: r.labelA,
             srcPartNumber: r.partA,
@@ -738,7 +796,9 @@ class ClientController extends ChangeNotifier {
   NetlistDoc? loadedNetlistDoc(NetlistKind kind) {
     if (kind == NetlistKind.mtx && s.nlMtx.loaded && s.mtxRows.isNotEmpty) {
       return NetlistDoc.fromParsed(kind, s.mtxRows,
-          name: s.nlMtx.name ?? 'netlist.xlsx', harnessId: s.nlHarnessId);
+          name: s.nlMtx.name ?? 'netlist.xlsx',
+          harnessId: s.nlHarnessId,
+          pinMap: s.pinMap);
     }
     if (kind == NetlistKind.hv && s.nlHv.loaded && s.hvRows.isNotEmpty) {
       return NetlistDoc.fromParsed(kind, s.hvRows,
@@ -777,6 +837,132 @@ class ClientController extends ChangeNotifier {
   }
 
   // -------------------------------------------------------------------------
+  // Connector configuration (Configuration tab)
+  // -------------------------------------------------------------------------
+
+  /// The configuration file's name, kept across restarts (the sheet itself is
+  /// kept as `connector_config.xlsx` in [dataDir]).
+  String configName = '';
+
+  /// Why the last configuration file was refused, for the Configuration tab.
+  String? configProblem;
+
+  File? get _configFile =>
+      dataDir == null ? null : File('${dataDir!.path}/connector_config.xlsx');
+
+  void _loadConnectorConfig() {
+    try {
+      final f = _configFile;
+      if (f == null || !f.existsSync()) return;
+      final map = PinMap.parse(f.readAsBytesSync(),
+          fileName: configName.isEmpty ? 'connector_config.xlsx' : configName);
+      s.applyPinMap(map,
+          name: configName.isEmpty ? 'connector_config.xlsx' : configName);
+    } on Object {
+      // A bad saved sheet must not stop the app: it simply is not applied.
+    }
+  }
+
+  /// Configuration → Connector configuration → Load…: pick a sheet and use it.
+  Future<void> loadConnectorConfig() async {
+    final picked = await s.pickConfigFile();
+    if (picked == null) return;
+    loadConnectorConfigBytes(picked.$1, picked.$2);
+  }
+
+  /// Uses the sheet [bytes] (named [name]) as the connector configuration. False
+  /// (and the reasons on the Configuration tab) when it is refused; the
+  /// configuration that was loaded stays.
+  bool loadConnectorConfigBytes(String name, Uint8List bytes) {
+    final PinMap map;
+    try {
+      map = PinMap.parse(bytes, fileName: name);
+    } on PinMapException catch (e) {
+      configProblem = '$name was not loaded:\n${e.message}';
+      s.log('fail', 'cfg',
+          'could not use $name as the connector configuration - ${e.message.split('\n').first}');
+      showToast('Connector configuration refused - see the Configuration tab',
+          kind: 'error');
+      notifyListeners();
+      return false;
+    }
+    configProblem = null;
+    configName = name;
+    s.applyPinMap(map, name: name);
+    try {
+      final f = _configFile;
+      if (f != null) {
+        f.parent.createSync(recursive: true);
+        f.writeAsBytesSync(map.toXlsx(notes: false));
+      }
+    } on Object {
+      // read-only data folder: it simply is not kept for the next start
+    }
+    _saveSettings();
+    if (s.nlMtx.loaded) {
+      showToast('Connector configuration loaded - load the netlist again: its '
+          'pins are now connector pins', kind: 'warning');
+    } else {
+      showToast('Connector configuration loaded: $name '
+          '(${map.channels.length} channels)', kind: 'success');
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// Configuration → Connector configuration → Clear.
+  void clearConnectorConfig() {
+    if (s.pinMap == null) return;
+    s.applyPinMap(null);
+    configName = '';
+    configProblem = null;
+    try {
+      final f = _configFile;
+      if (f != null && f.existsSync()) f.deleteSync();
+    } on Object {
+      // already gone
+    }
+    _saveSettings();
+    showToast('Connector configuration cleared', kind: 'info');
+    notifyListeners();
+  }
+
+  /// Save [bytes] where the operator chooses. Returns the path, or null.
+  Future<String?> _saveConfigSheet(
+      Uint8List bytes, String title, String fileName) async {
+    final path = await s.pickSavePath(
+        dialogTitle: title, fileName: fileName, allowedExtensions: ['xlsx']);
+    if (path == null) return null;
+    final out = path.toLowerCase().endsWith('.xlsx') ? path : '$path.xlsx';
+    try {
+      await File(out).writeAsBytes(bytes);
+      s.log('ok', 'cfg', 'connector configuration saved: $out');
+      showToast('Saved: $out', kind: 'success');
+      return out;
+    } on Object catch (e) {
+      showToast('Could not save the file: $e', kind: 'error');
+      return null;
+    }
+  }
+
+  /// The loaded configuration, saved as an `.xlsx` sheet.
+  Future<String?> exportConnectorConfig() async {
+    final m = s.pinMap;
+    if (m == null) {
+      showToast('No connector configuration loaded', kind: 'warning');
+      return null;
+    }
+    return _saveConfigSheet(m.toXlsx(), 'Export connector configuration',
+        configName.isEmpty ? 'connector_config.xlsx' : configName);
+  }
+
+  /// An example sheet (a DB37 on tester channels 10..46 and more) to start from.
+  Future<String?> saveConnectorConfigExample() => _saveConfigSheet(
+      PinMap.example().toXlsx(),
+      'Save the example connector configuration',
+      'connector_config_example.xlsx');
+
+  // -------------------------------------------------------------------------
   // Test Profile
   // -------------------------------------------------------------------------
 
@@ -793,6 +979,7 @@ class ClientController extends ChangeNotifier {
       final j = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
       dark = (j['theme'] ?? (dark ? 'dark' : 'light')) != 'light';
       profile = (j['profile'] as String?) ?? profile;
+      configName = (j['connector_config'] as String?) ?? '';
     } on Object {
       // A bad settings file must not stop the app.
     }
@@ -803,8 +990,11 @@ class ClientController extends ChangeNotifier {
       final f = _settingsFile;
       if (f == null) return;
       f.parent.createSync(recursive: true);
-      f.writeAsStringSync(
-          jsonEncode({'theme': dark ? 'dark' : 'light', 'profile': profile}));
+      f.writeAsStringSync(jsonEncode({
+        'theme': dark ? 'dark' : 'light',
+        'profile': profile,
+        'connector_config': configName,
+      }));
     } on Object {
       // read-only profile directory: the preference simply is not kept
     }

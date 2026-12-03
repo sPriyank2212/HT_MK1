@@ -107,12 +107,18 @@ class ContReportRow {
   /// client-format report reads it; the engineering report leaves those blank.
   final WireMeta? wire;
 
+  /// A `NOT CONNECTED` that is exactly what the netlist expects (a Cross
+  /// Continuity combination the netlist does not list): not a fault, so the
+  /// client-format PDF does not paint it red.
+  final bool expectedOpen;
+
   const ContReportRow({
     required this.testNum,
     required this.srcPin,
     required this.dstPin,
     required this.status,
     this.wire,
+    this.expectedOpen = false,
     this.srcConnId = '—',
     String? srcPinLabel,
     this.srcPartNumber = '',

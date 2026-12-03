@@ -12,28 +12,11 @@ library;
 
 import 'package:flutter/material.dart';
 
-import '../design/model.dart';
+import 'client_connector_data.dart';
 import 'client_controller.dart';
 import 'client_model.dart';
 import 'client_theme.dart';
-
-enum _W { untested, running, pass, fail, miswire }
-
-class _Wire {
-  int index;
-  final int hi, lo;
-  final String labelA, labelB;
-  final _W state;
-  final String text;
-  _Wire(this.index, this.hi, this.lo, this.labelA, this.labelB, this.state,
-      this.text);
-}
-
-class _Group {
-  final String left, right;
-  final List<_Wire> wires = [];
-  _Group(this.left, this.right);
-}
+import 'client_widgets.dart';
 
 class ConnectorViewTab extends StatelessWidget {
   final ClientController ctl;
@@ -43,12 +26,29 @@ class ConnectorViewTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.cc;
     final s = ctl.s;
-    final groups = _groups(ctl);
+    final groups = connGroups(ctl.s,
+        viewMode: ctl.viewMode, autoScan: ctl.autoScan);
     final showHv = ctl.viewMode == ClientMode.insulation ||
         s.insulRowsLive.isNotEmpty ||
         s.R['hv'] != null;
 
     return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+        child: Row(children: [
+          Text(
+            'Saved as a PDF automatically after every run',
+            style: ctext(context, size: 11.5, color: c.dim),
+          ),
+          const Spacer(),
+          CButton('Export PDF…',
+              role: CRole.secondary,
+              compact: true,
+              onPressed: groups.isEmpty && !showHv
+                  ? null
+                  : () => ctl.exportConnectorViewPdf()),
+        ]),
+      ),
       Expanded(
         child: groups.isEmpty && !showHv
             ? Center(
@@ -64,19 +64,12 @@ class ConnectorViewTab extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                   children: [
                     if (groups.isNotEmpty) ...[
-                      _Band(
-                        '${ctl.viewMode == ClientMode.resistance ? 'RESISTANCE' : 'CONTINUITY / RESISTANCE'}'
-                        '  —  Source Pins  ↔  Destination Pins',
-                        c.bandBlue,
-                      ),
+                      _Band(connBandText(ctl.viewMode), c.bandBlue),
                       for (final g in groups) _GroupView(g),
                     ],
                     if (showHv) ...[
                       const SizedBox(height: 10),
-                      _Band(
-                        'HV INSULATION  ${_hvVolts(ctl)}  —  Net  ↔  Insulation',
-                        c.bandAmber,
-                      ),
+                      _Band(connHvBandText, c.bandAmber),
                       _HvRows(ctl),
                     ],
                   ],
@@ -86,102 +79,14 @@ class ConnectorViewTab extends StatelessWidget {
       const _Legend(),
     ]);
   }
-
-  static String _hvVolts(ClientController ctl) => '500 V DC';
 }
 
-// ---------------------------------------------------------------------------
-// data
-// ---------------------------------------------------------------------------
-
-List<_Group> _groups(ClientController ctl) {
-  final s = ctl.s;
-  final out = <String, _Group>{};
-  _Group grp(String l, String r) => out.putIfAbsent('$l|$r', () => _Group(l, r));
-
-  final resByKey = {
-    for (final r in s.resRowsLive) '${r.srcPin}:${r.dstPin}': r,
-  };
-  final found = {for (final (hi, lo) in s.discoveredPairs) '$hi:$lo'};
-  final sweepDone = s.running == null && found.isNotEmpty;
-  var idx = 0;
-
-  _Wire wire(Net n, NetPair p) {
-    idx++;
-    final la = p.srcLabel ?? 'Pin ${p.hi}';
-    final lb = p.dstLabel ?? 'Pin ${p.lo}';
-    final key = p.key;
-    if (ctl.viewMode == ClientMode.resistance && !ctl.autoScan) {
-      final r = resByKey[key];
-      if (r == null) return _Wire(idx, p.hi, p.lo, la, lb, _W.untested, 'UNTESTED');
-      final ok = r.status == 'PASS';
-      return _Wire(idx, p.hi, p.lo, la, lb, ok ? _W.pass : _W.fail,
-          '${r.resistanceMohm.toStringAsFixed(1)} mΩ');
-    }
-    if (ctl.viewMode == ClientMode.cross || ctl.autoScan) {
-      if (found.contains(key)) return _Wire(idx, p.hi, p.lo, la, lb, _W.pass, 'PASS');
-      if (sweepDone) return _Wire(idx, p.hi, p.lo, la, lb, _W.fail, 'NOT CONNECTED');
-      return _Wire(idx, p.hi, p.lo, la, lb, _W.untested, 'UNTESTED');
-    }
-    if (n.reportedPairs.contains(key)) {
-      final bad = n.openPairs.contains(key);
-      return _Wire(idx, p.hi, p.lo, la, lb, bad ? _W.fail : _W.pass,
-          bad ? 'NOT CONNECTED' : 'PASS');
-    }
-    return _Wire(idx, p.hi, p.lo, la, lb, _W.untested, 'UNTESTED');
-  }
-
-  if (ctl.autoScan) {
-    final g = grp('Side A', 'Side B');
-    for (final (hi, lo) in s.discoveredPairs) {
-      idx++;
-      g.wires.add(_Wire(idx, hi, lo, 'Pin $hi', 'Pin $lo', _W.pass, 'PASS'));
-    }
-    return _numbered(out.values.where((g) => g.wires.isNotEmpty).toList());
-  }
-
-  for (final n in s.nets) {
-    for (final p in n.pairs) {
-      final g = grp(connName(p.src.c), connName(p.dst.c));
-      g.wires.add(wire(n, p));
-    }
-  }
-
-  // Cross Continuity: a connection found that the netlist does not list.
-  if (ctl.viewMode == ClientMode.cross && sweepDone) {
-    final listed = {
-      for (final n in s.nets) for (final p in n.pairs) p.key,
-    };
-    for (final (hi, lo) in s.discoveredPairs) {
-      if (listed.contains('$hi:$lo')) continue;
-      idx++;
-      grp('Unlisted', 'Unlisted')
-          .wires
-          .add(_Wire(idx, hi, lo, 'Pin $hi', 'Pin $lo', _W.miswire, 'MISWIRE'));
-    }
-  }
-  return _numbered(out.values.toList());
-}
-
-/// W1, W2, … in the order the wires are drawn. The netlist's own order would
-/// number one connector's rows 1, 2, 3, 18 whenever a later net lands back on
-/// it.
-List<_Group> _numbered(List<_Group> groups) {
-  var i = 0;
-  for (final g in groups) {
-    for (final w in g.wires) {
-      w.index = ++i;
-    }
-  }
-  return groups;
-}
-
-Color _wc(ClientColors c, _W w) => switch (w) {
-      _W.untested => c.untested,
-      _W.running => c.running,
-      _W.pass => c.pass,
-      _W.fail => c.fail,
-      _W.miswire => c.amber,
+Color _wc(ClientColors c, ConnState w) => switch (w) {
+      ConnState.untested => c.untested,
+      ConnState.running => c.running,
+      ConnState.pass => c.pass,
+      ConnState.fail => c.fail,
+      ConnState.miswire => c.amber,
     };
 
 // ---------------------------------------------------------------------------
@@ -213,7 +118,7 @@ const double _rowH = 46;
 const double _boxW = 240;
 
 class _GroupView extends StatelessWidget {
-  final _Group g;
+  final ConnGroup g;
   const _GroupView(this.g);
 
   @override
@@ -238,7 +143,7 @@ enum _Side { left, right }
 
 class _ConnBox extends StatelessWidget {
   final String title;
-  final List<_Wire> wires;
+  final List<ConnWire> wires;
   final _Side side;
   const _ConnBox({required this.title, required this.wires, required this.side});
 
@@ -326,7 +231,7 @@ class _PinDot extends StatelessWidget {
 }
 
 class _WireRow extends StatelessWidget {
-  final _Wire w;
+  final ConnWire w;
   const _WireRow(this.w);
 
   @override

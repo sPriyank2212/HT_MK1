@@ -33,7 +33,9 @@ Future<void> openNetlistEditor(
     doc = NetlistDoc.blank(kind);
   } else if (kind == NetlistKind.mtx && s.nlMtx.loaded && s.mtxRows.isNotEmpty) {
     doc = NetlistDoc.fromParsed(kind, s.mtxRows,
-        name: s.nlMtx.name ?? 'netlist.xlsx', harnessId: s.nlHarnessId);
+        name: s.nlMtx.name ?? 'netlist.xlsx',
+        harnessId: s.nlHarnessId,
+        pinMap: s.pinMap);
   } else if (kind == NetlistKind.hv && s.nlHv.loaded && s.hvRows.isNotEmpty) {
     doc = NetlistDoc.fromParsed(kind, s.hvRows,
         name: s.nlHv.name ?? 'hv_netlist.xlsx');

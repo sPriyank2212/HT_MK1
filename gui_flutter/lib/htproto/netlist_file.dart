@@ -293,6 +293,50 @@ ParsedNetlist parseNetlistWorkbook(Uint8List bytes, {required String fileName}) 
   }
 }
 
+/// The first sheet of a `.xlsx` / `.xls` / `.csv` file as rows of text (blank
+/// rows dropped, whole-number floats written without `.0`), for the other
+/// spreadsheet readers (`pin_map.dart`). Same tolerance for odd workbooks and the
+/// same operator-readable errors as [parseNetlistWorkbook].
+List<List<String>> readSheetRows(Uint8List bytes, {required String fileName}) {
+  final Uint8List xlsx;
+  try {
+    xlsx = toXlsxBytes(bytes, fileName);
+  } on FormatException catch (exc) {
+    throw NetlistFileFormatException(exc.message);
+  }
+  final Excel book;
+  try {
+    book = Excel.decodeBytes(_normalizeRelationshipTargets(xlsx));
+  } on Object {
+    throw NetlistFileFormatException('$fileName is not a readable .xlsx file');
+  }
+  if (book.tables.isEmpty) {
+    throw NetlistFileFormatException('$fileName has no sheets');
+  }
+  final sheet = book.tables[book.tables.keys.first]!;
+  String text(Data? cell) {
+    final v = cell?.value;
+    if (v == null) return '';
+    if (v is DoubleCellValue && v.value == v.value.roundToDouble()) {
+      return '${v.value.round()}';
+    }
+    return v.toString().trim();
+  }
+
+  return [
+    for (final row in sheet.rows)
+      if (row.any((c) => c?.value != null && text(c).isNotEmpty))
+        [for (final c in row) text(c)],
+  ];
+}
+
+/// The pin count a part number states (`DB37` -> 37, `DB9-M-9P` -> 9), or null.
+int? pinsFromPartNumber(String? partNumber) => _pinsFromPart(partNumber);
+
+/// `dsub` | `circ` | `rect` | `term` | `mod`: the connector shape a part number
+/// suggests (see `_guessShape`).
+String guessConnectorShape(String? partNumber) => _guessShape(partNumber);
+
 ParsedNetlist _parse(Uint8List bytes, String fileName) {
   final book = Excel.decodeBytes(bytes);
   if (book.tables.isEmpty) {

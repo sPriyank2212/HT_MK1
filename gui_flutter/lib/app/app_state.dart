@@ -38,6 +38,7 @@ import 'build_tag.dart';
 import '../htproto/codec.dart' as proto;
 import '../htproto/connection.dart';
 import '../htproto/messages.dart' as msg;
+import '../htproto/pin_map.dart';
 import '../htproto/netlist_file.dart';
 import 'report.dart';
 import 'report_format.dart';
@@ -408,6 +409,10 @@ class AppState extends ChangeNotifier {
   /// "nothing ever picked", for tests that never inject one.
   final Future<(String name, Uint8List bytes)?> Function() pickNetlistFile;
 
+  /// The same, for the connector configuration sheet (its own dialog title).
+  /// Falls back to [pickNetlistFile] when none is injected.
+  final Future<(String name, Uint8List bytes)?> Function() pickConfigFile;
+
   static Future<(String, Uint8List)?> _noPick() async => null;
 
   /// GUI-05: where completed runs are recorded — stored on the GUI host, not
@@ -454,6 +459,7 @@ class AppState extends ChangeNotifier {
     this.serialLink = true,
     List<PortEntry> Function()? listPorts,
     Future<(String, Uint8List)?> Function()? pickNetlistFile,
+    Future<(String, Uint8List)?> Function()? pickConfigFile,
     RunHistoryStore? history,
     this.reportsDir,
     Future<String?> Function({
@@ -464,6 +470,7 @@ class AppState extends ChangeNotifier {
     this.demoScenario,
   })  : listPorts = listPorts ?? _noPorts,
         pickNetlistFile = pickNetlistFile ?? _noPick,
+        pickConfigFile = pickConfigFile ?? pickNetlistFile ?? _noPick,
         history = history ?? RunHistoryStore(),
         pickSavePath = pickSavePath ?? _noSavePath {
     // Nothing has been loaded yet - true before any connection or netlist
@@ -801,6 +808,12 @@ class AppState extends ChangeNotifier {
   /// What the last scan found: one `(hi, lo)` pin pair per connection.
   List<(int, int)> get discoveredPairs => List.unmodifiable(_discovered);
 
+  /// True once a cross-continuity / Auto-Scan sweep has run to its `!DONE`
+  /// (cleared when a new sweep starts or the session is reset). A sweep that
+  /// found nothing is still a finished sweep - every combination was tested and
+  /// came back open - which `discoveredPairs.isEmpty` alone cannot say.
+  bool crossSweepDone = false;
+
   (bool, String) get canAutoScan {
     if (running != null) return (false, 'A test is already running');
     if (!link) return (false, kNotConnectedReason);
@@ -999,6 +1012,12 @@ class AppState extends ChangeNotifier {
       log('fail', 'nl', 'could not read $name — $exc');
       return false;
     }
+    // With a connector configuration loaded the netlist's pins are CONNECTOR
+    // pins (Conn ID + pin): turn them into tester channels first.
+    final rows = pinMap == null
+        ? parsed.pairs
+        : _channelsFromConnectorPins(parsed.pairs, name);
+    if (rows == null) return false;
     mdMtxOpen = false;
     nlHarnessId = parsed.harnessId;
     // GUI-11: if the file had Conn ID/Part Number columns, apply the
@@ -1007,10 +1026,11 @@ class AppState extends ChangeNotifier {
     // operator can fix a wrong shape guess or a pin count that came up
     // short (see _fixtureFromGuess) before relying on it. Remembers the
     // previous fixture so cancelling reverts cleanly.
-    final guess = parsed.fixture;
+    // With a connector configuration, the configuration IS the layout.
+    final guess = pinMap == null ? parsed.fixture : null;
     if (guess != null && guess.isNotEmpty) {
       fixtureBeforeGuess = kFix;
-      setActiveFixture(_fixtureFromGuess(guess, parsed.pairs));
+      setActiveFixture(_fixtureFromGuess(guess, rows));
       mdFixtureOpen = true;
       log('info', 'nl',
           'connector layout guessed from $name — ${guess.length} connectors, review before running');
@@ -1024,11 +1044,157 @@ class AppState extends ChangeNotifier {
       }
     }
     return _uploadNetlistPairs(
-      [for (final p in parsed.pairs) (p.hi, p.lo)],
+      [for (final p in rows) (p.hi, p.lo)],
       name: name,
       origin: 'file',
-      rows: parsed.pairs,
+      rows: rows,
     );
+  }
+
+  // ---- connector configuration (Configuration tab) -------------------------
+
+  /// Which connector pin each tester channel is wired to (the Configuration
+  /// tab's `connector_config.xlsx`), or null. With one loaded, netlist pins are
+  /// connector pins and the tables, reports and Connector View show connector
+  /// pins; the instrument still only ever sees channels.
+  PinMap? pinMap;
+
+  /// The file the configuration came from (for display).
+  String pinMapName = '';
+  FixtureDef? _fixtureBeforePinMap;
+
+  /// Loads [map] as the connector configuration - or clears it with null,
+  /// putting back the layout that was active before. A netlist that is already
+  /// loaded is resolved again onto the new layout.
+  void applyPinMap(PinMap? map, {String name = ''}) {
+    if (map == null || map.isEmpty) {
+      if (pinMap == null) return;
+      pinMap = null;
+      pinMapName = '';
+      final prev = _fixtureBeforePinMap;
+      _fixtureBeforePinMap = null;
+      if (prev != null) setActiveFixture(prev);
+      nlFix = FixNetlist(
+          loaded: false,
+          name: kFix.name,
+          conns: kFix.connectors.length,
+          pins: kFixPins);
+      log('info', 'cfg',
+          'connector configuration cleared - pins are tester channels again');
+    } else {
+      _fixtureBeforePinMap ??= kFix;
+      pinMap = map;
+      pinMapName = name;
+      setActiveFixture(_fixtureFromPinMap(map));
+      nlFix = FixNetlist(
+          loaded: true,
+          name: name.isEmpty ? 'connector configuration' : name,
+          conns: kFix.connectors.length,
+          pins: kFixPins);
+      log(
+          'ok',
+          'cfg',
+          'connector configuration loaded${name.isEmpty ? '' : ' ($name)'} - '
+              '${map.channels.length} channels on ${kFix.connectors.length} connectors');
+      if (_mtxPairs.isNotEmpty) {
+        log('warn', 'cfg',
+            'a netlist is already loaded - load it again: with a connector '
+            'configuration its pins are connector pins');
+      }
+    }
+    if (_mtxPairs.isNotEmpty && nets.isNotEmpty) {
+      rebuildNets(
+          [for (final p in _mtxPairs) msg.NetEntry(hi: p.$1, lo: p.$2)]);
+    }
+    notifyListeners();
+  }
+
+  /// The fixture the configuration describes: each connector is a block of
+  /// consecutive channels (`channel = base + pin`), Side A's on the left.
+  FixtureDef _fixtureFromPinMap(PinMap map) {
+    final used = <String>{};
+    final out = <ConnectorDef>[];
+    for (final c in map.connectors) {
+      var key = c.name;
+      while (!used.add(key)) {
+        key = '$key#B'; // the same designator on both sides is two connectors
+      }
+      final shape = guessConnectorShape(
+          c.partNumber.isNotEmpty ? c.partNumber : c.connectorName);
+      out.add(ConnectorDef(
+        id: key,
+        name: c.name,
+        label: c.connectorName.isNotEmpty
+            ? c.connectorName
+            : (c.partNumber.isNotEmpty ? c.partNumber : c.name),
+        partNumber: c.partNumber,
+        type: switch (shape) {
+          'dsub' => ConnType.dsub,
+          'circ' => ConnType.circ,
+          'term' => ConnType.term,
+          'mod' => ConnType.mod,
+          _ => ConnType.rect,
+        },
+        pins: c.pins,
+        side: c.side,
+        base: c.base,
+      ));
+    }
+    return FixtureDef(
+        name: 'connector configuration', rev: '-', connectors: out);
+  }
+
+  /// Netlist rows written in connector pins (`Conn ID` + `Src Pin #`,
+  /// `Conn ID B` + `Dst Pin #`) as rows of tester channels, through [pinMap]. A
+  /// row with no Conn ID is taken to already be in channels. Null (and every
+  /// problem logged) if any pin is not on a configured connector.
+  List<ParsedNetPair>? _channelsFromConnectorPins(
+      List<ParsedNetPair> rows, String fileName) {
+    final map = pinMap!;
+    final errors = <String>[];
+    final out = <ParsedNetPair>[];
+    for (var i = 0; i < rows.length; i++) {
+      final r = rows[i];
+      final w = r.meta;
+      final sc = (w?.srcConnId ?? '').trim();
+      final dc = (w?.dstConnId ?? '').trim();
+      final hi = sc.isEmpty
+          ? (map.endA(r.hi) == null ? null : r.hi)
+          : map.channelA(sc, r.hi);
+      final lo = dc.isEmpty
+          ? (map.endB(r.lo) == null ? null : r.lo)
+          : map.channelB(dc, r.lo);
+      final tag =
+          'netlist row ${i + 2}${(r.name ?? '').isEmpty ? '' : ' (${r.name})'}';
+      if (hi == null) {
+        errors.add('$tag: ${sc.isEmpty ? 'pin' : '$sc pin'} ${r.hi} is not a '
+            'Side-A pin in the connector configuration');
+      }
+      if (lo == null) {
+        errors.add('$tag: ${dc.isEmpty ? 'pin' : '$dc pin'} ${r.lo} is not a '
+            'Side-B pin in the connector configuration');
+      }
+      if (hi != null && lo != null) {
+        out.add(ParsedNetPair(
+            hi, lo, r.name, r.srcLabel, r.dstLabel, r.detail, r.meta));
+      }
+    }
+    if (errors.isNotEmpty) {
+      log(
+          'fail',
+          'nl',
+          'could not use $fileName with the connector configuration '
+              '($pinMapName) - ${errors.length} pin(s) are not on a configured '
+              'connector:');
+      for (final e in errors.take(8)) {
+        log('fail', 'nl', '  $e');
+      }
+      if (errors.length > 8) {
+        log('fail', 'nl', '  ... and ${errors.length - 8} more');
+      }
+      return null;
+    }
+    return out;
   }
 
   /// The loaded continuity / resistance netlist's rows, in file order — what
@@ -1369,6 +1535,7 @@ class AppState extends ChangeNotifier {
     mLeakBad = false;
     saveNlEnabled = false;
     _discovered.clear();
+    crossSweepDone = false;
     crossNote =
         'Run cross continuity to build a netlist from the harness itself.';
 
@@ -1850,6 +2017,7 @@ class AppState extends ChangeNotifier {
       // A fresh scan replaces whatever the last one found; the operator must
       // re-save before a new discovery counts as "the" netlist.
       _discovered.clear();
+      crossSweepDone = false;
       saveNlEnabled = false;
       auNets = auNodes = auMulti = auCols = '0';
     }
@@ -2233,6 +2401,13 @@ class AppState extends ChangeNotifier {
       paintLink();
       return;
     }
+    // Mark a finished Cross Continuity sweep BEFORE anything below notifies:
+    // the first notification (running -> null) makes the client app write its
+    // automatic report, and `rowsFor` lists the full source x destination matrix
+    // only once this is set. Set later, the automatic report held only the
+    // connections found (13 rows) while the on-screen result and a manual export
+    // held the whole matrix (169 rows).
+    if (kind == 'cont' && cmode == 'cross') crossSweepDone = true;
     final pass = m.failed == 0;
     final start = _runStart;
     final reportMeta = ReportMeta(

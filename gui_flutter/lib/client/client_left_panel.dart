@@ -5,6 +5,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../design/model.dart' show connName;
+import 'client_model.dart' show pinTextA, pinTextB;
 import 'client_controller.dart';
 import 'client_dialogs.dart';
 import 'client_netlist_editor.dart';
@@ -420,14 +421,14 @@ class _NetTree extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(left: 14),
                         child: Text(
-                          'Pin ${p.hi}${p.srcLabel == null ? '' : '  ${p.srcLabel}'}',
+                          '${pinTextA(ctl.s, p.hi)}${p.srcLabel == null ? '' : '  ${p.srcLabel}'}',
                           style: ctext(context, size: 11.5, color: c.muted),
                         ),
                       ),
                       Padding(
                         padding: const EdgeInsets.only(left: 14),
                         child: Text(
-                          'Pin ${p.lo}${p.dstLabel == null ? '' : '  ${p.dstLabel}'}',
+                          '${pinTextB(ctl.s, p.lo)}${p.dstLabel == null ? '' : '  ${p.dstLabel}'}',
                           style: ctext(context, size: 11.5, color: c.muted),
                         ),
                       ),

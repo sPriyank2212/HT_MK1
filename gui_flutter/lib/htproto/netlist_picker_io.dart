@@ -32,6 +32,22 @@ Future<(String name, Uint8List bytes)?> pickNetlistFile() async {
   return (picked.name, bytes);
 }
 
+/// [pickNetlistFile] for the connector configuration sheet: same filter, its
+/// own dialog title.
+Future<(String name, Uint8List bytes)?> pickConfigFile() async {
+  final result = await FilePicker.pickFiles(
+    dialogTitle: 'Select a connector configuration file',
+    type: FileType.custom,
+    allowedExtensions: ['xlsx', 'xls', 'csv'],
+  );
+  if (result == null) return null; // operator cancelled
+  final picked = result.files.single;
+  final path = picked.path;
+  final bytes = picked.bytes ?? (path != null ? await File(path).readAsBytes() : null);
+  if (bytes == null) return null;
+  return (picked.name, bytes);
+}
+
 /// Opens the native "save file" dialog and returns the chosen path, or null
 /// if the operator cancelled. Only the path comes back — the caller writes
 /// the file itself (`dart:io`, same as `SessionLogger`), so this stays a

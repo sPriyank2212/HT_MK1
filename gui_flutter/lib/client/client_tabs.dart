@@ -233,7 +233,7 @@ class InfoTab extends StatelessWidget {
       _InfoCard('GUI / Application', [
         ('App version', kBuildStamp),
         ('Protocol version', '1.0'),
-        ('Model', 'HT_MK1'),
+        ('Model', 'IHT_MK1'),
         ('Started', st),
       ]),
       const SizedBox(height: 14),
@@ -380,15 +380,57 @@ class _ConfigTabState extends State<ConfigTab> {
         title: 'Connector configuration',
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(
-            'Which connector each tester channel is wired to. This is read from the loaded netlist (its Conn ID and Part Number columns) and shown on the Connector View and in the reports.',
+            'Which connector pin each tester channel is wired to. Load a '
+            'connector_config.xlsx (Channel, Src Conn ID, Dst Conn ID, Connector '
+            'Name, Src Pin, Dest Pin): the tables, reports and Connector View then '
+            'show connector pins (J1 pin 1), not tester channels '
+            '(10), and netlists are written in connector pins. Example… saves a '
+            'sheet to start from.',
             style: ctext(context, size: 12, color: c.muted),
           ),
           const SizedBox(height: 10),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            CButton('Load…',
+                role: CRole.secondary,
+                compact: true,
+                onPressed: ctl.running ? null : () => ctl.loadConnectorConfig()),
+            CButton('Export…',
+                role: CRole.secondary,
+                compact: true,
+                onPressed:
+                    s.pinMap == null ? null : () => ctl.exportConnectorConfig()),
+            CButton('Example…',
+                role: CRole.secondary,
+                compact: true,
+                onPressed: () => ctl.saveConnectorConfigExample()),
+            CButton('Clear',
+                role: CRole.danger,
+                compact: true,
+                onPressed: s.pinMap == null || ctl.running
+                    ? null
+                    : () => ctl.clearConnectorConfig()),
+          ]),
+          const SizedBox(height: 10),
+          if (ctl.configProblem != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: SelectableText(ctl.configProblem!,
+                  style: ctext(context, size: 12, color: c.red)),
+            ),
+          Text(
+            s.pinMap == null
+                ? 'No connector configuration loaded - pins are tester channels.'
+                : '${s.pinMapName.isEmpty ? 'Connector configuration' : s.pinMapName}: '
+                    '${s.pinMap!.channels.length} channels on ${conns.length} connectors',
+            style: ctext(context,
+                size: 12.5, color: s.pinMap == null ? c.dim : c.green),
+          ),
+          const SizedBox(height: 8),
           Container(
             color: c.input,
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Row(children: [
-              for (final h in ['Side', 'Conn ID', 'Part Number', 'Pins', 'First channel'])
+              for (final h in ['Side', 'Conn ID', 'Part Number', 'Pins', 'Channels'])
                 Expanded(
                     child: Text(h,
                         textAlign: TextAlign.center,
@@ -396,10 +438,10 @@ class _ConfigTabState extends State<ConfigTab> {
                             size: 11.5, weight: FontWeight.w700, color: c.muted))),
             ]),
           ),
-          if (!s.nlFix.loaded || conns.isEmpty)
+          if (s.pinMap == null || conns.isEmpty)
             Padding(
               padding: const EdgeInsets.all(12),
-              child: Text('No connector layout yet — load a netlist with Conn ID and Part Number columns.',
+              child: Text('No connectors yet - load a connector configuration.',
                   style: ctext(context, size: 12.5, color: c.dim)),
             )
           else
@@ -410,11 +452,11 @@ class _ConfigTabState extends State<ConfigTab> {
                     border: Border(bottom: BorderSide(color: c.border))),
                 child: Row(children: [
                   for (final v in [
-                    k.side == 'L' ? 'Source' : 'Destination',
+                    k.side == 'L' ? 'Source (Side A)' : 'Destination (Side B)',
                     k.name,
-                    k.partNumber,
+                    k.partNumber.isEmpty ? k.label : k.partNumber,
                     '${k.pins}',
-                    '${k.base + 1}',
+                    '${k.base + 1}..${k.base + k.pins}',
                   ])
                     Expanded(
                         child: Text(v,

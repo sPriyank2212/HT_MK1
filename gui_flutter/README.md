@@ -22,11 +22,30 @@ Command-line options: `--serial <COMn|auto>`, `--sim`, `--scenario`, `--nets`, `
 | Client screen | Notes |
 |---|---|
 | Mode bar | Continuity, Cross Continuity, Resistance (4-wire Kelvin), HV Insulation. START needs a connection and (Standard) a netlist. F5 start, F6 stop. |
-| Connector View | Source / Destination connectors, one wire per pair, status pill; separate HV INSULATION band. |
+| Connector View | Source / Destination connectors, one wire per pair, status pill; separate HV INSULATION band. Export PDF… (or File > Export Connector View PDF) saves it as a PDF; one is also saved automatically after every run, next to the run's report, as `report_<time>_<DUT>_connector.pdf`. |
 | Results Table | Filters, status badges, `Total / PASS / FAIL / OPEN / MISWIRE` chips; columns follow the mode. |
 | Left panel | Connection, Netlist / Test Mode (Standard, Auto-Scan, Use as Netlist), Test Profile (saved under `%LOCALAPPDATA%\HT_MK1\client\profiles`). DUT ID counts up after every test. |
 | HV | The insulation start walks the console's prerequisite, HV-netlist and verification prompts; the client's HV dialog needs all three boxes ticked and cannot be dismissed. A fault raises a non-dismissible fault dialog. |
-| Configuration | Test limits, HV netlist (Edit / New / Browse / Clear), HV card stack, connector layout (read from the netlist; not editable here). |
+| Configuration | Test limits, HV netlist (Edit / New / Browse / Clear), HV card stack, **connector configuration** (Load / Export / Example / Clear a `connector_config.xlsx`, see below). |
+
+**Connector configuration** (`lib/htproto/pin_map.dart`, Configuration tab). The instrument only talks
+in tester channels (HI 1..256 on Side A, LO 1..256 on Side B); the harness has connectors. A sheet in
+the client's own `connector_config.xlsx` format maps one to the other, one row per channel:
+`Channel, Src Conn ID, Dst Conn ID, Connector Name, Src Pin, Dest Pin` (optional `Src Part Number`,
+`Dst Part Number`). Channel 10 = `J1` pin 1 means a DB37 on tester pins 10..46 reads `J1` pin 1..37.
+With a configuration loaded: netlists are written in connector pins (`Conn ID` + `Src Pin #`,
+`Conn ID B` + `Dst Pin #`) and translated to channels on load (a pin that is not on a configured
+connector refuses the netlist and names the rows); the Results Table, reports, Connector View, netlist
+editor and the Auto-Scan export all show connector + pin. A connector's pins must be on consecutive
+channels in pin order, and two connectors on one side may not share channels (checked on load, every
+problem listed by row). **Example…** saves a sheet to start from (`test_netlists/connector_config_example.xlsx`).
+The configuration is kept in the GUI data folder across restarts.
+
+**Cross Continuity** lists every source pin of the netlist against every destination pin of the netlist
+(source 1 against destination 1..n, then source 2, ...): CONNECTED, NOT CONNECTED (a listed wire that is
+open - a FAIL), MISWIRE (found but not listed - a FAIL), and NOT CONNECTED as expected for the
+combinations the netlist does not list (grey, not a fault). The PDF of a matrix over 3,000 rows leaves the
+expected-open rows out and says how many; the CSV keeps every row.
 
 **Reports** (`lib/client/client_report.dart`) are in the client's format: the continuity CSV/PDF are
 their current report (16 columns incl. Colour / AWG / Length / Harness No, CRLF CSV, landscape PDF

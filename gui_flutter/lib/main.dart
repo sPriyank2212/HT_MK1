@@ -261,6 +261,7 @@ Future<void> runConsole(
     // netlist_picker_io.dart's own comment for why this is injected rather
     // than imported directly by AppState.
     pickNetlistFile: netlist_picker.pickNetlistFile,
+    pickConfigFile: netlist_picker.pickConfigFile,
     // GUI-05: run history lives on the GUI host, not the instrument.
     history: RunHistoryStore(historyDir),
     reportsDir: reportsDir,
